@@ -1219,6 +1219,9 @@ CATEGORIES = {
     'Gloves': ('armour.gloves', 'Gloves'),
     'Helmets': ('armour.helmet', 'Helmet'),
     'Shields': ('armour.shield', 'Shield'),
+    'Tower Shields': ('armour.towershield', 'Tower Shield'),
+    'Crest Shields': ('armour.crestshield', 'Crest Shield'),
+    'Targes': ('armour.targe', 'Targe'),
     'Bucklers': ('armour.buckler', 'Buckler'),
     'Foci': ('armour.focus', 'Focus'),
     'Quivers': ('armour.quiver', 'Quiver'),
@@ -1238,9 +1241,11 @@ CATEGORIES = {
     'Daggers': ('weapon.dagger', 'Dagger'),
     'Flails': ('weapon.flail', 'Flail'),
     'Spears': ('weapon.spear', 'Spear'),
+    'Talismans': ('weapon.talisman', 'Talisman'),
     'Jewels': ('jewel', 'Jewel'),
     'Waystones': ('map.waystone', 'Waystone'),
     'Tablets': ('map.tablet', 'Tablet'),
+    'Tablet': ('map.tablet', 'Tablet'),
     'Charms': ('flask', 'Charm'),
 }
 
@@ -1433,15 +1438,16 @@ def parse_mods(parts, by_kind):
 # --- Item properties, pseudo totals and potential crafting (trade filter ids verified
 # against https://www.pathofexile.com/api/trade2/data/filters and /data/stats) ---
 
-ARMOUR_CLASSES = ('Body Armours', 'Boots', 'Gloves', 'Helmets', 'Shields', 'Bucklers', 'Foci')
+SHIELD_CLASSES = ('Shields', 'Tower Shields', 'Crest Shields', 'Targes')
+ARMOUR_CLASSES = ('Body Armours', 'Boots', 'Gloves', 'Helmets') + SHIELD_CLASSES + ('Bucklers', 'Foci')
 WEAPON_CLASSES = ('Bows', 'Crossbows', 'Wands', 'Staves', 'Quarterstaves', 'Sceptres',
                   'One Hand Maces', 'Two Hand Maces', 'One Hand Swords', 'Two Hand Swords',
-                  'One Hand Axes', 'Two Hand Axes', 'Claws', 'Daggers', 'Flails', 'Spears')
+                  'One Hand Axes', 'Two Hand Axes', 'Claws', 'Daggers', 'Flails', 'Spears', 'Talismans')
 # Normal augment sockets an unmodified item of this class can reach (Artificer's Orb).
 MAX_SOCKETS = {
     'Body Armours': 2, 'Bows': 2, 'Crossbows': 2, 'Staves': 2, 'Quarterstaves': 2,
     'Two Hand Maces': 2, 'Two Hand Swords': 2, 'Two Hand Axes': 2,
-    'Helmets': 1, 'Gloves': 1, 'Boots': 1, 'Shields': 1, 'Bucklers': 1, 'Foci': 1,
+    'Helmets': 1, 'Gloves': 1, 'Boots': 1, 'Shields': 1, 'Tower Shields': 1, 'Crest Shields': 1, 'Targes': 1, 'Bucklers': 1, 'Foci': 1,
     'One Hand Maces': 1, 'One Hand Swords': 1, 'One Hand Axes': 1, 'Claws': 1,
     'Daggers': 1, 'Spears': 1, 'Flails': 1, 'Wands': 1, 'Sceptres': 1,
 }
@@ -1683,7 +1689,7 @@ def property_filters(item, raw, item_class):
             out.append(_extra(f'Elemental DPS: {ele:.1f}', EQUIP_IDS['edps'], v, 'property',
                               default=ele / total >= 0.15 and phys > 0, current=v, potential=v, scales=False))
     # Extra property filters (trade2 equipment filter ids verified against /api/trade2/data/filters).
-    if props.get('block') and item_class in ('Shields', 'Bucklers'):
+    if props.get('block') and item_class in SHIELD_CLASSES + ('Bucklers',):
         v = _num(props['block'])
         out.append(_extra(f'Block: {v}%', EQUIP_IDS['block'], v, 'property', default=False,
                           current=v, potential=v, scales=False))

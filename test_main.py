@@ -1016,6 +1016,50 @@ class V13Tests(unittest.TestCase):
         self.assertIn('equipment.ward', [e['id'] for e in armour['extras']])
         self.assertFalse(any(e['default'] for e in bow['extras'] if e['id'] in ('equipment.crit', 'equipment.aps')))
 
+    def test_split_shield_classes(self):
+        cases = (
+            ('Shields', 'Polished Targe', 'armour.shield', 'Shield'),
+            ('Tower Shields', 'Tawhoan Tower Shield', 'armour.towershield', 'Tower Shield'),
+            ('Crest Shields', 'Crest Shield', 'armour.crestshield', 'Crest Shield'),
+            ('Targes', 'Polished Targe', 'armour.targe', 'Targe'),
+        )
+        stats = {'explicit': [{'id': 'life', 'text': '# to maximum Life'}]}
+        for cls, base, category, label in cases:
+            with self.subTest(cls=cls), patch('main.load_stats', return_value=stats):
+                item = main.parse(f'Item Class: {cls}\nRarity: Rare\nGale Mark\n{base}\n--------\n'
+                                  'Block chance: 25%\nArmour: 71\nEvasion Rating: 64\nEnergy Shield: 30\n'
+                                  '--------\nItem Level: 80\n--------\n+74 to maximum Life\n')
+                self.assertEqual((item['category'], item['category_label']), (category, label))
+                got = {e['id']: e['roll'] for e in item['extras']}
+                for key, value in (('ar', 71), ('ev', 64), ('es', 30), ('block', 25), ('sockets', 0)):
+                    self.assertEqual(got[main.EQUIP_IDS[key]], value)
+                self.assertEqual(item['potential_sockets'], 1)
+                _, bounds, _, opts = next(main.plans(item, [m['id'] for m in item['mods']], True))
+                with patch('main.request', return_value={'result': []}) as req:
+                    main.trade_rows(item, 'Standard', 'available', bounds, opts)
+                q = req.call_args[0][1]['query']
+                self.assertNotIn('type', q)
+                self.assertEqual(q['filters']['type_filters']['filters']['category'], {'option': category})
+                self.assertIn('ar', q['filters']['equipment_filters']['filters'])
+
+    def test_talismans_and_singular_tablet(self):
+        talisman = main.parse('Item Class: Talismans\nRarity: Normal\nSpiny Talisman\n--------\n'
+                              'Physical Damage: 60-99\nCritical Hit Chance: 15.95%\nAttacks per Second: 1.25\n'
+                              '--------\nItem Level: 81\n')
+        self.assertEqual((talisman['category'], talisman['category_label']), ('weapon.talisman', 'Talisman'))
+        got = {e['id']: e['roll'] for e in talisman['extras']}
+        self.assertAlmostEqual(got['equipment.dps'], 99.3)
+        self.assertEqual(got['equipment.crit'], 15.95)
+        self.assertEqual(got['equipment.aps'], 1.25)
+        for cls in ('Tablet', 'Tablets'):
+            with self.subTest(cls=cls):
+                item = main.parse(f'Item Class: {cls}\nRarity: Normal\nDelirium Precursor Tablet\n--------\nItem Level: 84\n')
+                self.assertEqual((item['category'], item['category_label']), ('map.tablet', 'Tablet'))
+        buckler = main.parse('Item Class: Bucklers\nRarity: Normal\nWooden Buckler\n--------\nBlock chance: 30%\n')
+        self.assertIn('equipment.block', [e['id'] for e in buckler['extras']])
+        focus = main.parse('Item Class: Foci\nRarity: Normal\nWooden Focus\n--------\nEnergy Shield: 30\nBlock chance: 30%\n')
+        self.assertNotIn('equipment.block', [e['id'] for e in focus['extras']])
+
     def test_price_fix_detection(self):
         self.assertFalse(main.likely_price_fixed([('exalted', 1)] * 3))
         self.assertFalse(main.likely_price_fixed([('exalted', 1), ('divine', 2), ('chaos', 3), ('aug', 5)]))
