@@ -1163,3 +1163,130 @@ Item Level: 70
                           '+29% to Cold Resistance (implicit)\n')
         self.assertEqual(sorted((m['id'], m['roll']) for m in item['mods']),
                          [('explicit.stat_4220027924', 26), ('implicit.stat_4220027924', 29)])
+
+
+class Shield400AndWaystoneDispatchTests(unittest.TestCase):
+    def test_http_400_surfaces_api_message(self):
+        import io, json
+        from urllib.error import HTTPError
+        from unittest.mock import patch
+        body = json.dumps({'error': {'code': 2, 'message': 'Unknown item base type'}}).encode()
+        err = HTTPError(main.TRADE + 'search/poe2/Standard', 400, 'Bad Request', {}, io.BytesIO(body))
+        main.cache.clear()
+        with patch.object(main, 'urlopen', side_effect=err):
+            with self.assertRaises(ValueError) as ctx:
+                main.request(main.TRADE + 'search/poe2/Standard', {'query': {}}, ttl=0)
+        self.assertIn('HTTP 400', str(ctx.exception))
+        self.assertIn('Unknown item base type', str(ctx.exception))
+
+    def test_magic_shield_uses_category_not_magic_name_as_base(self):
+        from unittest.mock import patch
+        raw = (
+            'Item Class: Tower Shields\nRarity: Magic\n'
+            'Resilient Tawhoan Tower Shield of the Salamander\n--------\n'
+            'Block chance: 25%\nArmour: 300\n--------\nItem Level: 75\n--------\n'
+            '+30% to Fire Resistance\n'
+        )
+        item = main.parse(raw)
+        sent = {}
+        def fake_request(url, body=None, ttl=300):
+            sent['body'] = body
+            return {'result': [], 'id': 'q1', 'total': 0}
+        with patch.object(main, 'request', side_effect=fake_request):
+            main.trade_rows(item, 'Standard', 'available', {}, {'match_base': True})
+        q = sent['body']['query']
+        self.assertNotIn('type', q)
+        self.assertEqual(q['filters']['type_filters']['filters']['category']['option'], 'armour.towershield')
+
+    def test_exceptional_prefix_stripped_from_base(self):
+        raw = (
+            'Item Class: Tower Shields\nRarity: Normal\n'
+            'Exceptional Tawhoan Tower Shield\n--------\n'
+            'Block chance: 25%\nArmour: 300\n--------\nItem Level: 75\n'
+        )
+        item = main.parse(raw)
+        self.assertEqual(item['base'], 'Tawhoan Tower Shield')
+
+    def test_waystone_curse_without_periodically_and_penetration(self):
+        raw = (
+            'Item Class: Waystones\nRarity: Rare\nBlighted Ruin\nWaystone (Tier 15)\n--------\n'
+            'Waystone Tier: 15\n--------\nItem Level: 79\n--------\n'
+            'Players are Cursed with Temporal Chains\n'
+            'Monster Damage Penetrates 12% Elemental Resistances\n'
+        )
+        chk = main.waystone_check(raw)
+        ids = {d['id'] for d in chk['dangers']}
+        self.assertIn('temporal', ids)
+        self.assertIn('penetration', ids)
+
+    def test_f10_waystone_dispatch_safe_and_dangerous(self):
+        import asyncio
+        import sys
+        import types
+        from unittest.mock import patch
+
+        drawn = []
+        class FakePanel:
+            def draw_marks(self, marks, fallback=None):
+                drawn.append((marks, fallback))
+            def close(self):
+                pass
+
+        fake_dqpanel = types.ModuleType('dqpanel')
+        fake_dqpanel.Panel = FakePanel
+
+        safe_ws = (
+            'Item Class: Waystones\nRarity: Rare\nCalm Path\nWaystone (Tier 14)\n--------\n'
+            'Waystone Tier: 14\n--------\nItem Level: 78\n--------\n'
+            '22% more Monster Life\n'
+        )
+        danger_ws = (
+            'Item Class: Waystones\nRarity: Rare\nBlighted Ruin\nWaystone (Tier 15)\n--------\n'
+            'Waystone Tier: 15\n--------\nItem Level: 79\n--------\n'
+            '-7% maximum Player Resistances\n'
+        )
+
+        class FakeHotkey:
+            def __init__(self, name):
+                self.rune_key = 76
+            def scan(self, trigger_key=None):
+                return current_raw[0]
+            def close(self):
+                pass
+
+        current_raw = [safe_ws]
+
+        async def scenario():
+            plugin = main.Plugin()
+            plugin.serial = 1
+            gen = plugin.begin_busy()
+            with patch.object(main, 'Hotkey', FakeHotkey), patch.dict(sys.modules, {'dqpanel': fake_dqpanel}):
+                ctx = await plugin.rune_context(1, gen)
+                self.assertTrue(ctx['waystone'])
+                ok = await plugin.waystone_marks(1, [], [], gen)
+                self.assertTrue(ok)
+                self.assertEqual(drawn[-1][0], [])
+                self.assertIsNotNone(drawn[-1][1])
+                self.assertTrue(drawn[-1][1].get('safe'))
+                self.assertEqual(drawn[-1][1].get('empty'), 'No dangerous mods')
+
+                current_raw[0] = danger_ws
+                gen = plugin.begin_busy()
+                ctx = await plugin.rune_context(1, gen)
+                self.assertTrue(ctx['waystone'])
+                ocr = [{'text': '-7% maximum Player Resistances', 'box': [0.35, 0.35, 0.55, 0.37]}]
+                ok = await plugin.waystone_marks(1, ocr, [], gen)
+                self.assertTrue(ok)
+                self.assertEqual(len(drawn[-1][0]), 1)
+                self.assertIsNone(drawn[-1][1])
+
+                gen = plugin.begin_busy()
+                ok = await plugin.waystone_marks(1, [], [], gen)
+                self.assertTrue(ok)
+                self.assertEqual(drawn[-1][0], [])
+                self.assertIsNotNone(drawn[-1][1])
+                self.assertFalse(drawn[-1][1].get('safe', False))
+                self.assertEqual(len(drawn[-1][1]['lines']), 1)
+                plugin.hide()
+
+        asyncio.run(scenario())

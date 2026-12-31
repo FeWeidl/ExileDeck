@@ -345,7 +345,7 @@ class Panel:
                 x,y=W*0.5-fw/2,H*0.18
             y=max(0,min(H-fh,y))
             deadly=any(l.get('level')!='warning' for l in lines)
-            accent=red if deadly or not lines else orange
+            accent=(.43,.95,.81,1) if fallback.get('safe') else (red if deadly or not lines else orange)
             color(.02,.06,.1,.94);rect(x,y,fw,fh);fill()
             color(*accent);rect(x,y,4*scale,fh);fill()
             color(*accent);font(15*scale);move(x+14*scale,y+23*scale);text(title.encode()[:60])

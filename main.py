@@ -28,6 +28,16 @@ INDEX = 'https://poe.ninja/poe2/api/data/index-state'
 _shutting_down = False
 
 
+def _log(level, msg):
+    try:
+        import decky
+        fn = getattr(getattr(decky, 'logger', None), level, None)
+        if fn:
+            fn(msg)
+    except Exception:
+        pass
+
+
 @lru_cache(maxsize=1)
 def tls_context():
     # Frozen Python builds may not locate the system trust store automatically.
@@ -278,7 +288,11 @@ def request(url, body=None, ttl=300):
             code, payload = response.status, response.read()
             headers = dict(response.headers.items()) if getattr(response, 'headers', None) else {}
     except HTTPError as e:
-        code, payload = e.code, b''
+        code = e.code
+        try:
+            payload = e.read(4096) or b''
+        except Exception:
+            payload = b''
         headers = dict(e.headers.items()) if getattr(e, 'headers', None) else {}
         e.close()
     except (URLError, OSError, HTTPException) as e:
@@ -292,9 +306,24 @@ def request(url, body=None, ttl=300):
         _save_rate_state()
         raise ValueError(f"{label} · HTTP 429. Retry in {delay}s.")
     if code != 200:
+        api_msg = ''
+        if payload:
+            try:
+                err_obj = json.loads(payload.decode('utf-8', 'replace'))
+                if isinstance(err_obj, dict):
+                    err_inner = err_obj.get('error')
+                    if isinstance(err_inner, dict) and err_inner.get('message'):
+                        api_msg = str(err_inner['message']).strip()
+                    elif isinstance(err_inner, str) and err_inner.strip():
+                        api_msg = err_inner.strip()
+            except Exception:
+                pass
+        if code == 400:
+            _log('warning', f"ExileDeck HTTP 400 on {label} ({url}): {api_msg or payload[:200]!r} body={json.dumps(body)[:400] if body else ''}")
         hint = {403:'Access denied by service.',401:'Authentication required.',
                 400:'Check league and item filters.',404:'Endpoint or league not found.'}
-        raise ValueError(f"{label} · HTTP {code}. {hint.get(code,'Service unavailable.')}")
+        detail = (api_msg[:120] + '.') if (code == 400 and api_msg) else hint.get(code, 'Service unavailable.')
+        raise ValueError(f"{label} · HTTP {code}. {detail}")
     try:
         data = json.loads(payload)
     except (ValueError,UnicodeError):
@@ -675,7 +704,7 @@ class Hotkey:
         self.down=held(self.keys[0])
         self.rune_down=held(self.rune_key)
 
-    def scan(self):
+    def scan(self, trigger_key=None):
         # Wait for an ownership event, without sampling clipboard contents.
         c=self.c
         fixes=c.CDLL("libXfixes.so.3")
@@ -695,7 +724,7 @@ class Hotkey:
             pass
         # Wait briefly for the trigger key to release so it does not collide with Ctrl+Alt+C.
         buf=(c.c_ubyte*32)()
-        trig=self.keys[0]
+        trig=trigger_key if trigger_key is not None else self.keys[0]
         for _ in range(8):
             self.x.XQueryKeymap(self.d,buf)
             if not (buf[trig//8] & (1<<(trig%8))):
@@ -1806,8 +1835,8 @@ def parse(raw):
         raise ValueError("Use gear, a gem or currency.")
     if any(len(n) > 100 or not n.strip() for n in names):
         raise ValueError("Invalid item name.")
-    if rarity == 'Normal' and names[-1].startswith('Superior '):
-        names[-1] = names[-1][9:]
+    if rarity in ('Normal', 'Magic', 'Rare', 'Unique'):
+        names[-1] = re.sub(r'^(?:Superior|Exceptional) ', '', names[-1])
     item = dict(name=names[0], base=names[-1], rarity=rarity, mods=[])
     unidentified_unique = rarity == 'Unique' and 'Unidentified' in [l.strip() for l in raw.splitlines()]
     if unidentified_unique:
@@ -2248,7 +2277,8 @@ def trade_rows(item, league, status, bounds, opts=None):
             f['value'] = {'min': minimum}
         filters.append(f)
     type_f = {'rarity': {'option': item['rarity'].lower()}}
-    use_base = opts.get('match_base', True) or not item.get('category')
+    # Magic item names include prefix/suffix (not valid trade2 base types); search by category when known.
+    use_base = (opts.get('match_base', True) and item['rarity'] != 'Magic') or not item.get('category')
     q = dict(status={'option': status}, stats=[dict(type='and', filters=filters)])
     if use_base or item['rarity'] in ('Unique', 'Gem'):
         q['type'] = item['base']
@@ -2789,17 +2819,20 @@ class Plugin:
         try:
             screen=Hotkey(getattr(self,'display_name',None) or os.getenv('DISPLAY',':0'))
             try:
-                raw=await asyncio.to_thread(screen.scan)
+                raw=await asyncio.to_thread(screen.scan, screen.rune_key)
             finally:
                 screen.close()
-        except (OSError, AttributeError):
+        except (OSError, AttributeError) as e:
+            _log('warning', f"ExileDeck rune_context scan failed: {e}")
             raw=''
         if serial!=self.serial or not ui_current(self, generation):
             return dict(waystone=False, stale=True)
         self.copied=raw
         if raw and is_waystone(raw):
+            _log('info', f"ExileDeck F10 detected waystone ({len(raw)} chars)")
             return dict(waystone=True)
-        return dict(waystone=False)
+        _log('info', f"ExileDeck F10 not a waystone (copied={len(raw)} chars)")
+        return dict(waystone=False, copied=bool(raw))
 
     async def waystone_marks(self,serial,lines,disabled=None,generation=None):
         """Match OCR lines of the captured frame to the copied waystone's mods and mark dangerous ones."""
@@ -2821,7 +2854,10 @@ class Plugin:
             else:
                 missing=True
         fallback=None
-        if check['dangers'] and (missing or not marks):
+        if not check['dangers']:
+            fallback=dict(box=located.get('tooltip'), title='Waystone · '+(check['name'] or 'Safe'),
+                          lines=[], empty='No dangerous mods', safe=True)
+        elif missing or not marks:
             marks=[]
             fallback=dict(box=located.get('tooltip'), title='Waystone danger · '+(check['name'] or 'Waystone'),
                           lines=[dict(text=clean_mod_line(d['line']), level=d['level']) for d in check['dangers']])
@@ -2831,7 +2867,8 @@ class Plugin:
             self.panel=Panel()
             self.panel.draw_marks(marks, fallback)
             self.timer=asyncio.get_running_loop().call_later(WAYSTONE_MARK_SECONDS, self.hide)
-        except (OSError, RuntimeError, ImportError, AttributeError, ValueError):
+        except (OSError, RuntimeError, ImportError, AttributeError, ValueError) as e:
+            _log('warning', f"ExileDeck waystone overlay failed: {e}")
             self.hide()
             self.last='Overlay unavailable.'
         n=len(check['dangers'])
@@ -2884,8 +2921,8 @@ class Plugin:
             return
         self.history=[]
         if not rows:
-            self.last='No Runeshape rows detected.'
-            self.display([],'Runeshape','No Runeshape reward rows detected on screen.',5)
+            self.last='No Runeshape list or Waystone found.'
+            self.display([],'F10 · Runeshape / Waystone','No Runeshape list or Waystone found. Hover a Waystone in inventory (not stash) and press F10.',6)
             self.end_busy(generation)
             return
         async with lock:
@@ -2970,6 +3007,7 @@ WAYSTONE_DANGERS = [
     ('extra_chaos', 'Monsters deal #% of Damage as Extra Chaos', 'warning'),
     ('crit', 'Monsters have #% increased Critical Hit Chance', 'warning'),
     ('speed', 'Monsters have #% increased Attack, Cast and Movement Speed', 'warning'),
+    ('penetration', 'Monster Damage Penetrates #% Elemental Resistances', 'warning'),
 ]
 
 
@@ -2981,7 +3019,8 @@ def _danger_key(text):
     text = re.sub(r'\s*[-—]\s*Unscalable Value\s*$', '', text)
     text = re.sub(r'[-+]?\d+(?:\.\d+)?', '#', text)
     text = text.replace('#%', '#%').lower()
-    return re.sub(r'[^a-z#%]+', ' ', text).strip()
+    key = re.sub(r'[^a-z#%]+', ' ', text).strip()
+    return key.replace('periodically cursed', 'cursed')
 
 
 def is_waystone(raw):

@@ -83,6 +83,7 @@ const WAYSTONE_DANGERS:[string,string,"deadly"|"warning"][]=[
   ["extra_chaos","Monsters deal #% of Damage as Extra Chaos","warning"],
   ["crit","Monsters have #% increased Critical Hit Chance","warning"],
   ["speed","Monsters have #% increased Attack, Cast and Movement Speed","warning"],
+  ["penetration","Monster Damage Penetrates #% Elemental Resistances","warning"],
 ];
 
 function dangerOff():string[]{
@@ -227,8 +228,9 @@ async function screenshot(serial:number,size:number,generation?:number){
       offset+=part.length;
     }
     const blob=new Blob(pieces as BlobPart[]);
+    const pixels=await framePixels(blob);
     // F10 is context-aware: the Runeshape reward list wins; otherwise a hovered Waystone gets the danger check.
-    const runeshape=findList(await framePixels(blob)).rows.length>0;
+    const runeshape=findList(pixels).rows.length>0;
     if(runeshape){
       const rows=await scan(blob,loadBackendAsset);
       if(serial===activeFrame && await stillCurrent(generation))await rewards(serial,rows,getStored(key,"DeckQuote.league"),generation);
@@ -240,7 +242,13 @@ async function screenshot(serial:number,size:number,generation?:number){
       if(!ctxInfo.stale)await rewards(serial,[],getStored(key,"DeckQuote.league"),generation);
       return;
     }
-    const lines=await ocrLines(await framePixels(blob),loadBackendAsset);
+    let lines:unknown[]=[];
+    try{
+      lines=await ocrLines(pixels,loadBackendAsset);
+    }catch{
+      // Fall back to the compact danger card if local OCR fails or times out.
+      lines=[];
+    }
     if(serial===activeFrame && await stillCurrent(generation))await waystoneMarks(serial,lines,dangerOff(),generation);
   }catch(e){
     if(serial===activeFrame && await stillCurrent(generation))await show("Runeshape",e instanceof Error?e.message:"Scan failed.",generation);

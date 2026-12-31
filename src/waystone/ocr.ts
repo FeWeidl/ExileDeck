@@ -43,7 +43,7 @@ export function parseTsv(tsv:string,width:number,height:number):OcrLine[]{
 
 export async function ocrLines(pixels:ImageData,loadAsset:AssetLoaderLike):Promise<OcrLine[]>{
   // Tooltips are light text on a dark background: invert to dark on light for Tesseract.
-  const prep=ocrPrep({width:pixels.width,height:pixels.height,data:pixels.data},{channel:"max",lo:70,hi:190,adaptive:true});
+  const prep=ocrPrep({width:pixels.width,height:pixels.height,data:pixels.data},{channel:"max",lo:90,hi:210,adaptive:false});
   const [coreBytes,engBytes]=await Promise.all([loadAsset("core.js"),loadAsset("eng.bin")]);
   if(!coreBytes.length||!engBytes.length)throw Error("Local OCR assets missing.");
   const engCopy=engBytes.slice();
