@@ -1293,6 +1293,30 @@ class Shield400AndWaystoneDispatchTests(unittest.TestCase):
 
         asyncio.run(scenario())
 
+    def test_chernobog_all_variants_omit_type_and_normalize_name(self):
+        from unittest.mock import patch
+        variants = [
+            ("Ezomyte", "Item Class: Tower Shields\nRarity: Unique\nChernobog's Pillar\nEzomyte Tower Shield\n--------\nItem Level: 75\n"),
+            ("Blacksteel", "Item Class: Tower Shields\nRarity: Unique\nChernobog's Pillar\nBlacksteel Tower Shield\n--------\nItem Level: 75\n"),
+            ("Curly apostrophe", "Item Class: Tower Shields\nRarity: Unique\nChernobog\u2019s Pillar\nEzomyte Tower Shield\n--------\nItem Level: 75\n"),
+            ("Advanced + Equipped", "Item Class: Tower Shields\nRarity: Unique\nChernobog's Pillar\nBlacksteel Tower Shield\n--------\nQuality: +20% (augmented)\nBlock chance: 26%\nArmour: 571 (augmented)\n--------\n{ Unique Modifier }\n107(100-150)% increased Armour\n{ Unique Modifier }\n+32(30-40)% to Fire Resistance\n--------\nCorrupted\n--------\nEquipped: Weapon Set I\n"),
+        ]
+        for label, raw in variants:
+            item = main.parse(raw)
+            sent = {}
+            def fake_request(url, body=None, ttl=300):
+                if url.endswith('data/items'):
+                    return {'result': [{'id': 'armour', 'entries': [
+                        {'name': "Chernobog's Pillar", 'type': 'Blacksteel Tower Shield', 'flags': {'unique': True}},
+                        {'name': "Chernobog's Pillar", 'type': 'Runemastered Blacksteel Tower Shield', 'flags': {'unique': True}},
+                    ]}]}
+                sent['query'] = body['query']
+                return {'result': [], 'id': 'q', 'total': 20950}
+            with patch.object(main, 'request', side_effect=fake_request):
+                main.trade_rows(item, 'Standard', 'available', {}, {})
+            self.assertEqual(sent['query']['name'], "Chernobog's Pillar", label)
+            self.assertNotIn('type', sent['query'], label)
+
     def test_chernobog_bad_base_type_400_recovers_by_name(self):
         from unittest.mock import patch
         raw = (
@@ -1308,7 +1332,7 @@ class Shield400AndWaystoneDispatchTests(unittest.TestCase):
             if body['query'].get('type') == 'Ezomyte Tower Shield':
                 raise ValueError('Search · HTTP 400. Unknown item base type.')
             return {'result': [], 'id': 'q2', 'total': 20950}
-        with patch.object(main, 'request', side_effect=fake_request):
+        with patch.object(main, 'unique_base_for', return_value='Ezomyte Tower Shield'), patch.object(main, 'request', side_effect=fake_request):
             summary = main.trade_rows(item, 'Standard', 'available', {}, {})
         self.assertEqual(len(calls), 2)
         self.assertNotIn('type', calls[1])
@@ -1360,7 +1384,7 @@ class Shield400AndWaystoneDispatchTests(unittest.TestCase):
         with patch.object(main, 'request', side_effect=fake_request):
             summary = main.trade_rows(item, 'Standard', 'available', {}, {})
         self.assertEqual(sent['query']['name'], "Chernobog's Pillar")
-        self.assertEqual(sent['query']['type'], 'Blacksteel Tower Shield')
+        self.assertNotIn('type', sent['query'])
         self.assertEqual(summary['total'], '20,700')
         self.assertNotIn('warning', summary)
 

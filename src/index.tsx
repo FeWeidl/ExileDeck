@@ -1,6 +1,6 @@
 import {scan} from "./runes/scan";
 import {findList} from "./runes/rows";
-import {ocrLines} from "./waystone/ocr";
+import {ocrLines,warmOcr} from "./waystone/ocr";
 import {addEventListener, removeEventListener, callable, definePlugin, useQuickAccessVisible} from "@decky/api";
 import {
   PanelSection,
@@ -230,12 +230,20 @@ async function waystoneOcr(serial:number,size:number,generation?:number,cx=0.5,c
     }
     const blob=new Blob(pieces as BlobPart[]);
     const pixels=await framePixels(blob);
-    const lines=await ocrLines(pixels,loadBackendAsset,[cx,cy],6000);
+    let lines:unknown[]=[];
+    try{
+      lines=await ocrLines(pixels,loadBackendAsset,[cx,cy],1500);
+    }catch{
+      // OCR failed or exceeded 1.5s budget: fall back to compact card.
+      lines=[];
+    }
     if(serial===activeFrame && await stillCurrent(generation)){
       await waystoneMarks(serial,lines,dangerOff(),generation);
     }
   }catch{
-    // Instant card is already visible on screen; never disrupt it on slow/failed OCR.
+    if(serial===activeFrame && await stillCurrent(generation)){
+      await waystoneMarks(serial,[],dangerOff(),generation);
+    }
   }finally{
     reportBusy(false,generation);
   }
@@ -1513,6 +1521,8 @@ export default definePlugin(()=>{
   const handler=addEventListener("scan",triggered);
   const frame=addEventListener("screenshot",screenshot);
   const wsOcr=addEventListener("waystone_ocr",waystoneOcr);
+  const poeFocus=addEventListener("poe2_focus",()=>{void warmOcr(loadBackendAsset).catch(()=>{})});
+  const warmTimer=setTimeout(()=>{void warmOcr(loadBackendAsset).catch(()=>{})},3000);
   // Hotkey pressed while an overlay is open: the backend asks us to close the price-check modal.
   const closer=addEventListener("close_overlay",()=>{closePriceOverlay()});
   void settings(getStored(modeKey,"DeckQuote.runeshape")==="true");
@@ -1521,7 +1531,7 @@ export default definePlugin(()=>{
   void setWaystoneOff(dangerOff());
   return {
     onDismount:()=>{
-      removeEventListener("scan",handler);removeEventListener("screenshot",frame);removeEventListener("waystone_ocr",wsOcr);removeEventListener("close_overlay",closer);
+      removeEventListener("scan",handler);removeEventListener("screenshot",frame);removeEventListener("waystone_ocr",wsOcr);removeEventListener("poe2_focus",poeFocus);clearTimeout(warmTimer);removeEventListener("close_overlay",closer);
       reportOverlayOpen(false);
       activeFrame=-1;
       if(activeModal){

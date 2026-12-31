@@ -956,7 +956,10 @@ async def watch(plugin):
                     break
                 continue
             if now>=next_focus_check:
+                was_focused=focused_now
                 focused_now=any(screen.focused() for screen in displays.values())
+                if focused_now and not was_focused:
+                    await decky.emit("poe2_focus")
                 next_focus_check=now+(1.0 if focused_now else 0.5)
             is_open=ui_active(plugin)
             if not focused_now and not is_open:
@@ -1009,8 +1012,9 @@ async def watch(plugin):
                         break
                     if raw and is_waystone(raw):
                         cx, cy = screen.pointer_norm()
-                        plugin.show_waystone_card(raw, generation)
-                        await plugin.scan_waystone_ocr(screen.name, raw, generation, cx, cy)
+                        ok = await plugin.scan_waystone_ocr(screen.name, raw, generation, cx, cy)
+                        if not ok and ui_current(plugin, generation):
+                            plugin.show_waystone_card(raw, generation)
                     else:
                         await plugin.scan_runeshape(screen.name, generation)
                     break
@@ -1848,27 +1852,39 @@ def fmt_num(v):
     return str(int(v)) if v.is_integer() else f"{v:g}"
 
 
+def _norm_name(text):
+    if not isinstance(text, str):
+        return ''
+    text = re.sub(r'[\u2018\u2019\u02bc\u201b\u2032]', "'", text)
+    text = re.sub(r'[\u201c\u201d]', '"', text)
+    text = re.sub(r'[\u2013\u2014]', '-', text)
+    return re.sub(r'\s+', ' ', text).strip()
+
+
 def unique_base_for(name, current_base=''):
-    """Canonical trade2 base type for a unique item name from /data/items (e.g. Chernobog's Pillar -> Blacksteel Tower Shield)."""
-    if not name:
-        return current_base
+    """Return a trade2 base type ONLY if the unique name exists on >1 distinct non-Runemastered base
+    in /data/items AND current_base matches one of them. Otherwise return None (search by name alone)."""
+    norm = _norm_name(name)
+    if not norm:
+        return None
     try:
         data = request(TRADE + 'data/items', ttl=86400)
     except (ValueError, KeyError, TypeError):
-        return current_base
+        return None
     bases = []
     for g in data.get('result') or []:
         for e in g.get('entries') or []:
             if not isinstance(e, dict):
                 continue
-            if e.get('name') == name and (e.get('flags') or {}).get('unique') and e.get('type'):
+            if _norm_name(e.get('name', '')) == norm and (e.get('flags') or {}).get('unique') and e.get('type'):
                 if e['type'] not in bases:
                     bases.append(e['type'])
-    if not bases:
-        return current_base
-    if current_base in bases:
-        return current_base
-    return bases[0]
+    distinct = {re.sub(r'^(?:Runemastered|Runeforged) ', '', b) for b in bases}
+    if len(distinct) > 1:
+        cur = _norm_name(current_base)
+        if cur in bases:
+            return cur
+    return None
 
 
 def unique_candidates(base):
@@ -2001,8 +2017,14 @@ def _quote_result(ident, value, rates, source):
 
 def trade_name_quote(name, league):
     '''Fallback: lowest online trade listings for an item searched by its base type name.'''
-    q = dict(status={'option':'available'}, type=name, stats=[dict(type='and', filters=[])])
-    result = request(TRADE + 'search/poe2/' + quote(league, safe=''), dict(query=q, sort={'price': 'asc'}), 180)
+    q = dict(status={'option':'available'}, type=_norm_name(name), stats=[dict(type='and', filters=[])])
+    search_url = TRADE + 'search/poe2/' + quote(league, safe='')
+    try:
+        result = request(search_url, dict(query=q, sort={'price': 'asc'}), 180)
+    except ValueError as err:
+        if 'HTTP 400' not in str(err):
+            raise
+        result, _ = _diagnose_400(search_url, q, err)
     ids = (result.get('result') or [])[:10]
     if not ids:
         return None
@@ -2391,9 +2413,11 @@ def trade_rows(item, league, status, bounds, opts=None):
     use_base = (opts.get('match_base', True) and item['rarity'] != 'Magic') or not item.get('category')
     q = dict(status={'option': status}, stats=[dict(type='and', filters=filters)])
     if item['rarity'] == 'Unique':
-        q['type'] = unique_base_for(item['name'], item['base'])
+        u_type = unique_base_for(item['name'], item['base'])
+        if u_type:
+            q['type'] = u_type
     elif use_base or item['rarity'] == 'Gem':
-        q['type'] = item['base']
+        q['type'] = _norm_name(item['base'])
     else:
         type_f['category'] = {'option': item['category']}
     if opts.get('use_ilvl') and item.get('ilvl'):
@@ -2406,7 +2430,7 @@ def trade_rows(item, league, status, bounds, opts=None):
     if item['rarity'] == 'Gem':
         q['filters'] = gem_filters(item)
     if item['rarity'] == 'Unique':
-        q['name'] = item['name']
+        q['name'] = _norm_name(item['name'])
     search_url = TRADE + 'search/poe2/' + quote(league, safe='')
     retry_note = None
     try:
