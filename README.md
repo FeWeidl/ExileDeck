@@ -26,6 +26,8 @@ Requires **Decky Loader** (and **DeckyHub** for easy install & updates).
 4. Open **… → Decky → ExileDeck** and select your **League**.
 5. In Steam Input for Path of Exile 2, bind a rear grip button (e.g. **`L4`**) to **`F9`** (and optionally **`R4`** to **`F10`** for Expedition Runeshape or the Waystone danger check).
 
+*Beta versions*: track `skonuksal/ExileDeck` in DeckyHub and switch it to the prerelease channel. Betas are published as [pre-releases](https://github.com/skonuksal/ExileDeck/releases) in the same repository.
+
 *Manual install*: download `ExileDeck-x.y.z.zip` from [Releases](https://github.com/skonuksal/ExileDeck/releases/latest) and install via Decky Loader's Developer menu.
 
 ---
