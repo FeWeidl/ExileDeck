@@ -65,6 +65,7 @@ const assetChunk=callable<[string,number],string>("asset_chunk");
 const rewards=callable<[number,Awaited<ReturnType<typeof scan>>,string,number|undefined],void>("rewards");
 const runeContext=callable<[number,number|undefined],{waystone:boolean,stale?:boolean}>("rune_context");
 const waystoneMarks=callable<[number,unknown[],string[],number|undefined],boolean>("waystone_marks");
+const setWaystoneOff=callable<[string[]],string[]>("set_waystone_off");
 const APP_VERSION="1.2.0";
 const dangerKey="ExileDeck.waystoneOff";
 
@@ -214,6 +215,30 @@ async function framePixels(blob:Blob){
   const ctx=canvas.getContext("2d")!;
   ctx.drawImage(image,0,0);image.close();
   return ctx.getImageData(0,0,canvas.width,canvas.height);
+}
+
+async function waystoneOcr(serial:number,size:number,generation?:number,cx=0.5,cy=0.5){
+  activeFrame=serial;
+  try{
+    const pieces:Uint8Array[]=[];
+    for(let offset=0;offset<size;){
+      const encoded=await chunk(serial,offset);
+      if(!encoded||serial!==activeFrame)return;
+      const part=Uint8Array.from(atob(encoded),ch=>ch.charCodeAt(0));
+      pieces.push(part);
+      offset+=part.length;
+    }
+    const blob=new Blob(pieces as BlobPart[]);
+    const pixels=await framePixels(blob);
+    const lines=await ocrLines(pixels,loadBackendAsset,[cx,cy],6000);
+    if(serial===activeFrame && await stillCurrent(generation)){
+      await waystoneMarks(serial,lines,dangerOff(),generation);
+    }
+  }catch{
+    // Instant card is already visible on screen; never disrupt it on slow/failed OCR.
+  }finally{
+    reportBusy(false,generation);
+  }
 }
 
 async function screenshot(serial:number,size:number,generation?:number){
@@ -1227,7 +1252,7 @@ function WaystoneDangerSettings(){
       onChange={v=>{
         const next=v?off.filter(x=>x!==id):[...off.filter(x=>x!==id),id];
         setOff(next);
-        localStorage.setItem(dangerKey,JSON.stringify(next));
+        localStorage.setItem(dangerKey,JSON.stringify(next));void setWaystoneOff(next);
       }}/></Row>)}
   </>;
 }
@@ -1487,14 +1512,16 @@ function Panel(){
 export default definePlugin(()=>{
   const handler=addEventListener("scan",triggered);
   const frame=addEventListener("screenshot",screenshot);
+  const wsOcr=addEventListener("waystone_ocr",waystoneOcr);
   // Hotkey pressed while an overlay is open: the backend asks us to close the price-check modal.
   const closer=addEventListener("close_overlay",()=>{closePriceOverlay()});
   void settings(getStored(modeKey,"DeckQuote.runeshape")==="true");
   void setHotkeyBackend(getHotkey());
   void setRuneHotkeyBackend(getRuneHotkey());
+  void setWaystoneOff(dangerOff());
   return {
     onDismount:()=>{
-      removeEventListener("scan",handler);removeEventListener("screenshot",frame);removeEventListener("close_overlay",closer);
+      removeEventListener("scan",handler);removeEventListener("screenshot",frame);removeEventListener("waystone_ocr",wsOcr);removeEventListener("close_overlay",closer);
       reportOverlayOpen(false);
       activeFrame=-1;
       if(activeModal){

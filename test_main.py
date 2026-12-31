@@ -168,8 +168,9 @@ class AutoTests(unittest.TestCase):
         self.assertNotIn('fewer filters',r['error'])
         self.assertEqual(req.call_count,2)
 
+    @patch('main.unique_base_for', side_effect=lambda name, base='': base)
     @patch('main.request')
-    def test_unique_stays_unique(self,req,_):
+    def test_unique_stays_unique(self,req,_,__):
         req.side_effect=[self.empty,self.hit,self.offer]
         r=main.run('auto','Rarity: Unique\nAstramentis\nStellar Amulet','Standard',[])
         self.assertIn('Offline possible',r['match'])
@@ -1280,6 +1281,7 @@ class Shield400AndWaystoneDispatchTests(unittest.TestCase):
                 self.assertEqual(len(drawn[-1][0]), 1)
                 self.assertIsNone(drawn[-1][1])
 
+                plugin.hide()
                 gen = plugin.begin_busy()
                 ok = await plugin.waystone_marks(1, [], [], gen)
                 self.assertTrue(ok)
@@ -1330,3 +1332,62 @@ class Shield400AndWaystoneDispatchTests(unittest.TestCase):
             code, payload, headers = main.curl_fallback(req, 'Search', 'err')
         self.assertEqual(code, 400)
         self.assertIn(b'Unknown item base type', payload)
+
+    def test_chernobog_resolves_canonical_base_and_local_armour_stat(self):
+        from unittest.mock import patch
+        raw = (
+            'Item Class: Tower Shields\nRarity: Unique\n'
+            "Chernobog's Pillar\nEzomyte Tower Shield\n--------\n"
+            'Quality: +20% (augmented)\nBlock chance: 26%\nArmour: 571 (augmented)\n--------\n'
+            'Item Level: 75\n--------\n'
+            '{ Unique Modifier }\n107(100-150)% increased Armour\n'
+            '{ Unique Modifier }\n+32(30-40)% to Fire Resistance\n'
+            '{ Unique Modifier }\n+27(23-29)% to Chaos Resistance\n'
+            '--------\nCorrupted\n'
+        )
+        item = main.parse(raw)
+        mod_ids = {m['id'] for m in item['mods']}
+        self.assertIn('explicit.stat_1062208444', mod_ids)
+        self.assertNotIn('explicit.stat_2866361420', mod_ids)
+        sent = {}
+        def fake_request(url, body=None, ttl=300):
+            if url.endswith('data/items'):
+                return {'result': [{'id': 'armour', 'entries': [
+                    {'name': "Chernobog's Pillar", 'type': 'Blacksteel Tower Shield', 'flags': {'unique': True}}
+                ]}]}
+            sent['query'] = body['query']
+            return {'result': [], 'id': 'q3', 'total': 20700}
+        with patch.object(main, 'request', side_effect=fake_request):
+            summary = main.trade_rows(item, 'Standard', 'available', {}, {})
+        self.assertEqual(sent['query']['name'], "Chernobog's Pillar")
+        self.assertEqual(sent['query']['type'], 'Blacksteel Tower Shield')
+        self.assertEqual(summary['total'], '20,700')
+        self.assertNotIn('warning', summary)
+
+    def test_instant_waystone_card_draws_before_ocr(self):
+        import sys, types, asyncio
+        drawn = []
+        class FakePanel:
+            def draw_marks(self, marks, fallback=None):
+                drawn.append((marks, fallback))
+            def close(self):
+                pass
+        fake_dq = types.ModuleType('dqpanel')
+        fake_dq.Panel = FakePanel
+        raw = (
+            'Item Class: Waystones\nRarity: Rare\nBlighted Ruin\nWaystone (Tier 15)\n--------\n'
+            'Waystone Tier: 15\n--------\nItem Level: 79\n--------\n'
+            '-7% maximum Player Resistances\n'
+        )
+        async def go():
+            plugin = main.Plugin()
+            gen = plugin.begin_busy()
+            from unittest.mock import patch
+            with patch.dict(sys.modules, {'dqpanel': fake_dq}):
+                ok = plugin.show_waystone_card(raw, gen)
+                self.assertTrue(ok)
+                self.assertEqual(len(drawn), 1)
+                self.assertEqual(drawn[0][0], [])
+                self.assertEqual(len(drawn[0][1]['lines']), 1)
+                plugin.hide()
+        asyncio.run(go())

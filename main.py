@@ -646,6 +646,9 @@ class Hotkey:
             (x,'XKeysymToKeycode',c.c_ubyte,[p,u]),(x,'XQueryKeymap',i,[p,p]),
             (x,'XGetInputFocus',i,[p,p,p]),(x,'XFetchName',i,[p,u,p]),
             (x,'XFree',i,[p]),(x,'XFlush',i,[p]),
+            (x,'XDefaultScreen',i,[p]),(x,'XDisplayWidth',i,[p,i]),(x,'XDisplayHeight',i,[p,i]),
+            (x,'XDefaultRootWindow',u,[p]),
+            (x,'XQueryPointer',i,[p,u,p,p,p,p,p,p,p]),
             (xt,'XTestFakeKeyEvent',i,[p,c.c_uint,i,u])]:
             f=getattr(lib,fn)
             f.restype, f.argtypes=ret,args
@@ -711,7 +714,24 @@ class Hotkey:
         self.down=held(self.keys[0])
         self.rune_down=held(self.rune_key)
 
-    def scan(self, trigger_key=None):
+    def pointer_norm(self):
+        c = self.c
+        try:
+            scr = self.x.XDefaultScreen(self.d)
+            w = self.x.XDisplayWidth(self.d, scr) or 1280
+            h = self.x.XDisplayHeight(self.d, scr) or 800
+            root_w, child_w = c.c_ulong(), c.c_ulong()
+            rx, ry, wx, wy = c.c_int(), c.c_int(), c.c_int(), c.c_int()
+            mask = c.c_uint()
+            if self.x.XQueryPointer(self.d, self.x.XDefaultRootWindow(self.d),
+                                    c.byref(root_w), c.byref(child_w),
+                                    c.byref(rx), c.byref(ry), c.byref(wx), c.byref(wy), c.byref(mask)):
+                return (max(0.0, min(1.0, rx.value / float(w))), max(0.0, min(1.0, ry.value / float(h))))
+        except Exception:
+            pass
+        return (0.5, 0.5)
+
+    def scan(self, trigger_key=None, max_wait=60):
         # Wait for an ownership event, without sampling clipboard contents.
         c=self.c
         fixes=c.CDLL("libXfixes.so.3")
@@ -761,7 +781,7 @@ class Hotkey:
             self.xt.XTestFakeKeyEvent(self.d,ctrl,0,0)
             self.x.XFlush(self.d)
         try:
-            for _ in range(60):
+            for _ in range(max_wait):
                 time.sleep(.015)
                 if self.x.XCheckTypedEvent(self.d,base.value,event):
                     raw=xread(self.name)
@@ -981,7 +1001,18 @@ async def watch(plugin):
                     break
                 if action=='rune':
                     generation=plugin.begin_busy()
-                    await plugin.scan_runeshape(screen.name, generation)
+                    try:
+                        raw=await asyncio.to_thread(screen.scan, screen.rune_key, 16)
+                    except (OSError, AttributeError):
+                        raw=''
+                    if not ui_current(plugin, generation):
+                        break
+                    if raw and is_waystone(raw):
+                        cx, cy = screen.pointer_norm()
+                        plugin.show_waystone_card(raw, generation)
+                        await plugin.scan_waystone_ocr(screen.name, raw, generation, cx, cy)
+                    else:
+                        await plugin.scan_runeshape(screen.name, generation)
                     break
             if await wait_step(0.06):
                 break
@@ -1382,7 +1413,7 @@ def load_stats():
 ADV_RANGE = re.compile(r'\(([-+]?\d+(?:\.\d+)?)-([-+]?\d+(?:\.\d+)?)\)')
 
 
-def parse_mods(parts, by_kind):
+def parse_mods(parts, by_kind, item_class=''):
     mods = []
     unmatched = []
     seen_ids = set()
@@ -1423,9 +1454,16 @@ def parse_mods(parts, by_kind):
             }.get(kind, ('explicit',))
             stat_id = None
             matched_kind = kind
+            prefer_local = item_class in ARMOUR_CLASSES or item_class in WEAPON_CLASSES
+            local_pat = pattern + ' (Local)'
             for k in search_order:
-                if pattern in by_kind.get(k, {}):
-                    stat_id = by_kind[k][pattern]
+                bucket = by_kind.get(k, {})
+                if prefer_local and local_pat in bucket:
+                    stat_id = bucket[local_pat]
+                    matched_kind = k
+                    break
+                if pattern in bucket:
+                    stat_id = bucket[pattern]
                     matched_kind = k
                     break
             hashes = pattern.count('#')
@@ -1810,6 +1848,29 @@ def fmt_num(v):
     return str(int(v)) if v.is_integer() else f"{v:g}"
 
 
+def unique_base_for(name, current_base=''):
+    """Canonical trade2 base type for a unique item name from /data/items (e.g. Chernobog's Pillar -> Blacksteel Tower Shield)."""
+    if not name:
+        return current_base
+    try:
+        data = request(TRADE + 'data/items', ttl=86400)
+    except (ValueError, KeyError, TypeError):
+        return current_base
+    bases = []
+    for g in data.get('result') or []:
+        for e in g.get('entries') or []:
+            if not isinstance(e, dict):
+                continue
+            if e.get('name') == name and (e.get('flags') or {}).get('unique') and e.get('type'):
+                if e['type'] not in bases:
+                    bases.append(e['type'])
+    if not bases:
+        return current_base
+    if current_base in bases:
+        return current_base
+    return bases[0]
+
+
 def unique_candidates(base):
     """Unique item names that use this base type, from the trade item list."""
     data = request(TRADE + 'data/items', ttl=86400)
@@ -1870,7 +1931,7 @@ def parse(raw):
         by_kind = load_stats()
         if not by_kind.get('explicit'):
             raise ValueError('Modifiers · No explicit stats returned.')
-        mods, unmatched = parse_mods(parts, by_kind)
+        mods, unmatched = parse_mods(parts, by_kind, item_class)
         item['mods'] = mods
         if unmatched:
             item['unmatched'] = unmatched
@@ -1886,7 +1947,7 @@ def parse(raw):
             try:
                 by_kind = load_stats()
                 if by_kind.get('explicit'):
-                    mods, unmatched = parse_mods(parts, by_kind)
+                    mods, unmatched = parse_mods(parts, by_kind, item_class)
                     item['mods'] = mods
                     if unmatched:
                         item['unmatched'] = unmatched
@@ -2125,6 +2186,9 @@ def plans(item, selected, auto):
         else:
             candidates.append((mods, 80, 'available'))
             candidates.append((mods, 80, 'any'))
+            if item['rarity'] == 'Unique' and mods:
+                candidates.append(([], 0, 'available'))
+                candidates.append(([], 0, 'any'))
     else:
         mods = [m for m in item['mods'] if m['id'] in opts['mod_ids']]
         candidates = [(mods, opts['percent'], opts['status'])]
@@ -2302,7 +2366,9 @@ def _diagnose_400(search_url, q, orig_err):
             note = f"HTTP 400 · dropped rejected filter: {culprit}"
             _log('warning', f"ExileDeck 400 recovered: {note}")
             return res, note
-        except ValueError:
+        except ValueError as e2:
+            if 'HTTP 400' not in str(e2):
+                raise orig_err
             continue
     raise orig_err
 
@@ -2324,7 +2390,9 @@ def trade_rows(item, league, status, bounds, opts=None):
     # Magic item names include prefix/suffix (not valid trade2 base types); search by category when known.
     use_base = (opts.get('match_base', True) and item['rarity'] != 'Magic') or not item.get('category')
     q = dict(status={'option': status}, stats=[dict(type='and', filters=filters)])
-    if use_base or item['rarity'] in ('Unique', 'Gem'):
+    if item['rarity'] == 'Unique':
+        q['type'] = unique_base_for(item['name'], item['base'])
+    elif use_base or item['rarity'] == 'Gem':
         q['type'] = item['base']
     else:
         type_f['category'] = {'option': item['category']}
@@ -2844,6 +2912,52 @@ class Plugin:
         part=await asyncio.to_thread(read_part)
         return base64.b64encode(part).decode('ascii') if part else ''
 
+    async def set_waystone_off(self, disabled):
+        self.waystone_off = [x for x in disabled if isinstance(x, str)] if isinstance(disabled, list) else []
+        return self.waystone_off
+
+    def show_waystone_card(self, raw, generation=None):
+        """Draw the Waystone danger/safe card immediately from copied text (before any OCR)."""
+        touch_activity()
+        self.copied = raw
+        disabled = getattr(self, 'waystone_off', None) or []
+        check = waystone_check(raw, disabled)
+        if not check['dangers']:
+            fallback = dict(box=None, title='Waystone · ' + (check['name'] or 'Safe'),
+                            lines=[], empty='No dangerous mods', safe=True)
+        else:
+            fallback = dict(box=None, title='Waystone danger · ' + (check['name'] or 'Waystone'),
+                            lines=[dict(text=clean_mod_line(d['line']), level=d['level']) for d in check['dangers']])
+        self.hide()
+        try:
+            from dqpanel import Panel
+            self.panel = Panel()
+            self.panel.draw_marks([], fallback)
+            self.timer = asyncio.get_running_loop().call_later(WAYSTONE_MARK_SECONDS, self.hide)
+        except (OSError, RuntimeError, ImportError, AttributeError, ValueError) as e:
+            _log('warning', f"ExileDeck waystone instant overlay failed: {e}")
+            self.hide()
+            self.last = f'Waystone overlay failed: {type(e).__name__}'
+            self.display([], 'Waystone', f'Waystone overlay failed ({type(e).__name__}).', 6)
+            return False
+        n = len(check['dangers'])
+        self.last = f"Waystone check · {n} dangerous mod{'s' if n!=1 else ''}"
+        return True
+
+    async def scan_waystone_ocr(self, display_name, raw, generation, cx=0.5, cy=0.5):
+        """Background frame capture for in-place Waystone highlights; the instant card is already visible."""
+        import decky
+        self.display_name = display_name
+        self.copied = raw
+        data = await asyncio.to_thread(capture_frame, display_name)
+        if not ui_current(self, generation) or not data:
+            self.end_busy(generation)
+            return False
+        self.frame = data
+        self.serial += 1
+        await decky.emit('waystone_ocr', self.serial, len(self.frame), generation, cx, cy)
+        return True
+
     async def scan_runeshape(self,display_name=None,generation=None):
         import decky
         touch_activity()
@@ -2917,6 +3031,9 @@ class Plugin:
             marks=[]
             fallback=dict(box=located.get('tooltip'), title='Waystone danger · '+(check['name'] or 'Waystone'),
                           lines=[dict(text=clean_mod_line(d['line']), level=d['level']) for d in check['dangers']])
+        if self.panel is not None and not marks and not located.get('tooltip'):
+            self.end_busy(generation)
+            return True
         self.hide()
         try:
             from dqpanel import Panel
