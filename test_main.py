@@ -521,8 +521,17 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual(ex['pseudo.pseudo_total_life']['roll'], 150)
         self.assertFalse(ex['pseudo.pseudo_total_life']['default'])
 
-    def test_single_resistance_has_no_pseudo(self):
+    def test_single_resistance_uses_pseudo_on_rares(self):
         item = self.parse("Item Class: Rings\nRarity: Rare\nA\nGold Ring\n--------\n+25% to Fire Resistance\n")
+        ex = self.extras(item)
+        self.assertEqual(ex['pseudo.pseudo_total_elemental_resistance']['roll'], 25)
+        magic = self.parse("Item Class: Rings\nRarity: Magic\nGold Ring of the Whelpling\n--------\n+25% to Fire Resistance\n")
+        self.assertIn('pseudo.pseudo_total_elemental_resistance', self.extras(magic))
+        attr = self.parse("Item Class: Rings\nRarity: Rare\nA\nGold Ring\n--------\n+25 to Strength\n")
+        self.assertEqual(self.extras(attr)['pseudo.pseudo_total_attributes']['roll'], 25)
+
+    def test_single_resistance_has_no_pseudo_on_uniques(self):
+        item = self.parse("Item Class: Amulets\nRarity: Unique\nX\nGold Amulet\n--------\n+25% to Fire Resistance\n")
         self.assertNotIn('pseudo.pseudo_total_elemental_resistance', self.extras(item))
 
     def test_minion_resistance_is_not_counted(self):
@@ -1073,3 +1082,40 @@ class WaystoneTests(unittest.TestCase):
         self.assertEqual(sorted(loc['boxes']), [2, 3])
         self.assertIsNotNone(loc['tooltip'])
         self.assertEqual(main.locate_mods(mods, [])['boxes'], {})
+
+
+class ImplicitHeaderTests(unittest.TestCase):
+    RING = '''Item Class: Rings
+Rarity: Rare
+Doom Circle
+Sapphire Ring
+--------
+Item Level: 70
+--------
+{ Implicit Modifier — Elemental, Cold, Resistance }
++29(20-30)% to Cold Resistance
+--------
+{ Prefix Modifier "Frozen" (Tier: 3) — Elemental, Cold, Resistance }
++26(21-25)% to Cold Resistance
+'''
+
+    def test_implicit_from_header_keeps_explicit(self):
+        item = main.parse(self.RING)
+        got = {(m['id'], m['kind']): m['roll'] for m in item['mods']}
+        self.assertEqual(got.get(('implicit.stat_4220027924', 'implicit')), 29)
+        self.assertEqual(got.get(('explicit.stat_4220027924', 'explicit')), 26)
+        extras = {e['id']: e for e in item.get('extras', [])}
+        self.assertEqual(extras['pseudo.pseudo_total_elemental_resistance']['roll'], 55)
+
+    def test_implicit_header_other_items(self):
+        item = main.parse('Item Class: Body Armours\nRarity: Rare\nX\nOrnate Plate\n--------\nItem Level: 70\n--------\n'
+                          '{ Implicit Modifier }\nRegenerate 1.5(1-2)% of maximum Life per second\n')
+        self.assertEqual([(m['id'], m['kind']) for m in item['mods']],
+                         [('implicit.stat_836936635', 'implicit')])
+
+    def test_suffix_lines_still_win_and_prefix_header_is_explicit(self):
+        item = main.parse('Item Class: Rings\nRarity: Rare\nA\nGold Ring\n--------\n'
+                          '{ Prefix Modifier "Frozen" (Tier: 3) }\n+26% to Cold Resistance\n'
+                          '+29% to Cold Resistance (implicit)\n')
+        self.assertEqual(sorted((m['id'], m['roll']) for m in item['mods']),
+                         [('explicit.stat_4220027924', 26), ('implicit.stat_4220027924', 29)])

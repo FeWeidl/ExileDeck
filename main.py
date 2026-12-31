@@ -415,6 +415,9 @@ HOTKEYS = {
 }
 active_hotkey = 'F9'
 active_rune_hotkey = 'F10'
+NO_ITEM_COPIED = (
+    'No item copied. If your stash or a shop (Ange) is open, the game sends the copy to its search box. '
+    'Close it and check the item from your inventory.')
 
 
 def _clean_env():
@@ -702,17 +705,25 @@ class Hotkey:
             return ''
         fixes.XFixesSelectSelectionInput(*args,1)
         ctrl,alt,ckey=self.keys[1],self.keys[2],self.keys[3]
-        self.xt.XTestFakeKeyEvent(self.d,ctrl,1,0)
-        self.xt.XTestFakeKeyEvent(self.d,alt,1,0)
-        self.x.XFlush(self.d)
-        time.sleep(.018)
-        self.xt.XTestFakeKeyEvent(self.d,ckey,1,0)
-        self.x.XFlush(self.d)
-        time.sleep(.018)
-        self.xt.XTestFakeKeyEvent(self.d,ckey,0,0)
-        self.xt.XTestFakeKeyEvent(self.d,alt,0,0)
-        self.xt.XTestFakeKeyEvent(self.d,ctrl,0,0)
-        self.x.XFlush(self.d)
+        # Ctrl and Alt go down first and are flushed on their own, so the game never
+        # sees a bare 'C'. A bare letter typed while the stash or a shop is open lands
+        # in its search box. C is released before the modifiers for the same reason.
+        try:
+            self.xt.XTestFakeKeyEvent(self.d,ctrl,1,0)
+            self.xt.XTestFakeKeyEvent(self.d,alt,1,0)
+            self.x.XFlush(self.d)
+            time.sleep(.04)
+            self.xt.XTestFakeKeyEvent(self.d,ckey,1,0)
+            self.x.XFlush(self.d)
+            time.sleep(.03)
+            self.xt.XTestFakeKeyEvent(self.d,ckey,0,0)
+            self.x.XFlush(self.d)
+            time.sleep(.02)
+        finally:
+            self.xt.XTestFakeKeyEvent(self.d,ckey,0,0)
+            self.xt.XTestFakeKeyEvent(self.d,alt,0,0)
+            self.xt.XTestFakeKeyEvent(self.d,ctrl,0,0)
+            self.x.XFlush(self.d)
         try:
             for _ in range(60):
                 time.sleep(.015)
@@ -930,7 +941,7 @@ async def watch(plugin):
                         raw=""
                     if not ui_current(plugin, generation):
                         break
-                    await decky.emit("scan",raw,f"No item copied. Press {active_rune_hotkey} for Runeshape.",generation)
+                    await decky.emit("scan",raw,NO_ITEM_COPIED,generation)
                     break
                 if action=='rune':
                     generation=plugin.begin_busy()
@@ -1352,7 +1363,10 @@ def parse_mods(parts, by_kind):
                 continue
             adv_ranges = [(float(a), float(b)) for a, b in ADV_RANGE.findall(line)]
             tag_m = re.search(r'\s*\((implicit|enchant|rune|fractured|desecrated|crafted)\)\s*$', line)
-            kind = tag_m[1] if tag_m else 'explicit'
+            # Advanced descriptions name the kind in the '{ Implicit Modifier ... }' header;
+            # the line itself often has no '(implicit)' suffix.
+            header_kind = (pending_affix or '').lower()
+            kind = tag_m[1] if tag_m else (header_kind if header_kind in MOD_KINDS else 'explicit')
             if kind == 'crafted':
                 kind = 'explicit'
             clean = re.sub(r'\s*\((?:implicit|enchant|rune|fractured|desecrated|crafted|augmented|unscalable)\)', '', line).strip()
@@ -1514,8 +1528,9 @@ def _extra(label, ident, roll, kind, sources=(), default=False, **more):
     return row
 
 
-def pseudo_mods(mods):
-    """Pseudo totals built from the item's own modifier lines."""
+def pseudo_mods(mods, allow_single=False):
+    """Pseudo totals built from the item's own modifier lines.
+    allow_single: also offer the total for a single resistance or attribute (rare/magic items)."""
     res = {m['id']: resistance_source(m['label']) for m in mods if m.get('roll')}
     res = {k: v for k, v in res.items() if v}
     attrs = {m['id']: attribute_source(m['label']) for m in mods if m.get('roll')}
@@ -1538,7 +1553,7 @@ def pseudo_mods(mods):
             chaos_total += value
             chaos_sources.append(m['id'])
     distinct_ele = sum(1 for e in _ELE if per_ele[e][1])
-    if ele_sources and (len(ele_sources) >= 2 or distinct_ele >= 2 or
+    if ele_sources and (allow_single or len(ele_sources) >= 2 or distinct_ele >= 2 or
                         any(len(res[s][1]) >= 2 for s in ele_sources)):
         out.append(_extra(f'+{_num(ele_total)}% total Elemental Resistance', PSEUDO_IDS['ele_res'],
                           ele_total, 'pseudo', ele_sources, True, group='res'))
@@ -1547,7 +1562,7 @@ def pseudo_mods(mods):
         if len(sources) >= 2:
             out.append(_extra(f'+{_num(total)}% total to {e.title()} Resistance', PSEUDO_IDS[e + '_res'],
                               total, 'pseudo', sources, False, group='res'))
-    if len(chaos_sources) >= 2:
+    if chaos_sources and (allow_single or len(chaos_sources) >= 2):
         out.append(_extra(f'+{_num(chaos_total)}% total to Chaos Resistance', PSEUDO_IDS['chaos_res'],
                           chaos_total, 'pseudo', chaos_sources, False, group='res'))
     if ele_sources and chaos_sources:
@@ -1555,7 +1570,7 @@ def pseudo_mods(mods):
         out.append(_extra(f'+{_num(total)}% total Resistance', PSEUDO_IDS['total_res'], total, 'pseudo',
                           list(dict.fromkeys(ele_sources + chaos_sources)), False, group='res'))
     attr_sources = [m for m in mods if m['id'] in attrs]
-    if attr_sources and (len(attr_sources) >= 2 or len(attrs[attr_sources[0]['id']][1]) == 3):
+    if attr_sources and (allow_single or len(attr_sources) >= 2 or len(attrs[attr_sources[0]['id']][1]) == 3):
         total = sum(attrs[m['id']][0] * len(attrs[m['id']][1]) for m in attr_sources)
         out.append(_extra(f'+{_num(total)} total to Attributes', PSEUDO_IDS['attributes'], total, 'pseudo',
                           [m['id'] for m in attr_sources], True, group='attr'))
@@ -1845,7 +1860,7 @@ def parse(raw):
                     del item['unmatched']
     if rarity in ('Rare', 'Magic', 'Unique', 'Normal') and item_class:
         item['item_class'] = item_class
-        extras = ([] if unidentified_unique else pseudo_mods(item['mods'])) + property_filters(item, raw, item_class)
+        extras = ([] if unidentified_unique else pseudo_mods(item['mods'], allow_single=rarity in ('Rare', 'Magic'))) + property_filters(item, raw, item_class)
         if extras:
             item['extras'] = extras
     return item
