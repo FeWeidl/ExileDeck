@@ -1290,3 +1290,43 @@ class Shield400AndWaystoneDispatchTests(unittest.TestCase):
                 plugin.hide()
 
         asyncio.run(scenario())
+
+    def test_chernobog_bad_base_type_400_recovers_by_name(self):
+        from unittest.mock import patch
+        raw = (
+            'Item Class: Tower Shields\nRarity: Unique\n'
+            "Chernobog's Pillar\nEzomyte Tower Shield\n--------\n"
+            'Quality: +20% (augmented)\nBlock chance: 26%\nArmour: 571 (augmented)\n--------\n'
+            'Item Level: 75\n--------\n+32(30-40)% to Fire Resistance\nCorrupted\n'
+        )
+        item = main.parse(raw)
+        calls = []
+        def fake_request(url, body=None, ttl=300):
+            calls.append(body['query'])
+            if body['query'].get('type') == 'Ezomyte Tower Shield':
+                raise ValueError('Search · HTTP 400. Unknown item base type.')
+            return {'result': [], 'id': 'q2', 'total': 20950}
+        with patch.object(main, 'request', side_effect=fake_request):
+            summary = main.trade_rows(item, 'Standard', 'available', {}, {})
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn('type', calls[1])
+        self.assertEqual(calls[1]['name'], "Chernobog's Pillar")
+        self.assertEqual(summary['total'], '20,950')
+        self.assertIn('base type', summary.get('warning', ''))
+
+    def test_curl_fallback_skips_100_continue_and_returns_400_body(self):
+        from unittest.mock import patch
+        from urllib.request import Request
+        raw_http = (
+            b'HTTP/1.1 100 Continue\r\n\r\n'
+            b'HTTP/2 400 \r\ncontent-type: application/json\r\n\r\n'
+            b'{"error":{"code":2,"message":"Unknown item base type"}}'
+        )
+        class FakeProc:
+            returncode = 0
+            stdout = raw_http
+        req = Request('https://www.pathofexile.com/api/trade2/search/poe2/Standard', data=b'{}')
+        with patch.object(main.subprocess, 'run', return_value=FakeProc()):
+            code, payload, headers = main.curl_fallback(req, 'Search', 'err')
+        self.assertEqual(code, 400)
+        self.assertIn(b'Unknown item base type', payload)

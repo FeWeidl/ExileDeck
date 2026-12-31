@@ -95,7 +95,7 @@ def curl_fallback(req, label, issue):
         env.pop(key, None)
     args = ['/usr/bin/curl', '-q', '--proto', '=https', '--silent', '--max-time', '12',
             '--connect-timeout', '5','--user-agent',AGENT, '-H','Accept: application/json',
-            '-H','Content-Type: application/json','-i']
+            '-H','Content-Type: application/json','-H','Expect:','-i']
     if req.data is not None:
         args.extend(['--data-binary','@-'])
     try:
@@ -106,15 +106,22 @@ def curl_fallback(req, label, issue):
     if proc.returncode:
         raise ValueError(f"{label} · {issue} curl {proc.returncode}.")
     raw_out = proc.stdout
-    sep = b'\r\n\r\n' if b'\r\n\r\n' in raw_out else b'\n\n'
-    head_bytes, found, payload = raw_out.partition(sep)
-    if not found:
-        raise ValueError(f"{label} · No HTTP status.")
-    lines = head_bytes.decode('latin-1', errors='replace').splitlines()
-    m = re.match(r'^HTTP/\S+\s+(\d{3})', lines[0] if lines else '')
-    if not m:
-        raise ValueError(f"{label} · No HTTP status.")
-    code = int(m[1])
+    code = None
+    lines = []
+    payload = raw_out
+    while True:
+        sep = b'\r\n\r\n' if b'\r\n\r\n' in payload else b'\n\n'
+        head_bytes, found, rest = payload.partition(sep)
+        if not found:
+            raise ValueError(f"{label} · No HTTP status.")
+        lines = head_bytes.decode('latin-1', errors='replace').splitlines()
+        m = re.match(r'^HTTP/\S+\s+(\d{3})', lines[0] if lines else '')
+        if not m:
+            raise ValueError(f"{label} · No HTTP status.")
+        code = int(m[1])
+        payload = rest
+        if not (100 <= code < 200):
+            break
     headers = {}
     for line in lines[1:]:
         k, s, v = line.partition(':')
@@ -2263,6 +2270,43 @@ def likely_price_fixed(priced):
     return (len(priced) - common) * 2 > len(priced)
 
 
+def _diagnose_400(search_url, q, orig_err):
+    """On HTTP 400, drop one optional filter group at a time to identify the culprit and recover results."""
+    import copy
+    attempts = []
+    if q.get('name') and q.get('type'):
+        q2 = copy.deepcopy(q); q2.pop('type', None)
+        attempts.append(('base type', q2))
+    eq = (q.get('filters') or {}).get('equipment_filters', {}).get('filters') or {}
+    if eq:
+        q2 = copy.deepcopy(q); q2['filters'].pop('equipment_filters', None)
+        label = f"equipment.{next(iter(eq))}" if len(eq) == 1 else 'equipment_filters'
+        attempts.append((label, q2))
+    stat_filters = ((q.get('stats') or [{}])[0].get('filters')) or []
+    if any(str(f.get('id', '')).startswith('pseudo.') for f in stat_filters):
+        q2 = copy.deepcopy(q)
+        q2['stats'][0]['filters'] = [f for f in stat_filters if not str(f.get('id', '')).startswith('pseudo.')]
+        attempts.append(('pseudo filters', q2))
+    if any(not str(f.get('id', '')).startswith('pseudo.') for f in stat_filters):
+        q2 = copy.deepcopy(q)
+        q2['stats'][0]['filters'] = [f for f in stat_filters if str(f.get('id', '')).startswith('pseudo.')]
+        attempts.append(('stat filters', q2))
+    if (q.get('filters') or {}).get('misc_filters') or ((q.get('filters') or {}).get('type_filters', {}).get('filters') or {}).get('ilvl'):
+        q2 = copy.deepcopy(q)
+        q2['filters'].pop('misc_filters', None)
+        q2['filters'].get('type_filters', {}).get('filters', {}).pop('ilvl', None)
+        attempts.append(('misc/ilvl filters', q2))
+    for culprit, q_try in attempts[:4]:
+        try:
+            res = request(search_url, dict(query=q_try, sort={'price': 'asc'}), 180)
+            note = f"HTTP 400 · dropped rejected filter: {culprit}"
+            _log('warning', f"ExileDeck 400 recovered: {note}")
+            return res, note
+        except ValueError:
+            continue
+    raise orig_err
+
+
 def trade_rows(item, league, status, bounds, opts=None):
     opts = opts or {}
     filters = []
@@ -2295,9 +2339,19 @@ def trade_rows(item, league, status, bounds, opts=None):
         q['filters'] = gem_filters(item)
     if item['rarity'] == 'Unique':
         q['name'] = item['name']
-    result = request(TRADE + 'search/poe2/' + quote(league, safe=''), dict(query=q, sort={'price': 'asc'}), 180)
+    search_url = TRADE + 'search/poe2/' + quote(league, safe='')
+    retry_note = None
+    try:
+        result = request(search_url, dict(query=q, sort={'price': 'asc'}), 180)
+    except ValueError as err:
+        if 'HTTP 400' not in str(err):
+            raise
+        _log('warning', f"ExileDeck search HTTP 400 full query: {json.dumps(q)[:800]}")
+        result, retry_note = _diagnose_400(search_url, q, err)
     ids = result['result'][:10]
     summary = dict(total=match_total(result), sample=0, quotes=[], rows=[], listings=[])
+    if retry_note:
+        summary['warning'] = retry_note
     if not ids:
         return summary
     url = TRADE + 'fetch/' + ','.join(ids) + '?' + urlencode({'query': result['id'], 'realm': 'poe2'})
@@ -2441,6 +2495,8 @@ def price(item, league, selected, auto=False):
                 details.insert(0, 'Unidentified · priced as ' + item['identified_as'])
             if item['rarity'] in ('Rare', 'Magic') and not bounds:
                 details.append('Reference only · modifiers ignored')
+            if summary.get('warning'):
+                details.insert(0, summary['warning'])
             return dict(
                 source="Trade · lowest listings · median",
                 identified_as=item.get('identified_as'),
@@ -2870,7 +2926,8 @@ class Plugin:
         except (OSError, RuntimeError, ImportError, AttributeError, ValueError) as e:
             _log('warning', f"ExileDeck waystone overlay failed: {e}")
             self.hide()
-            self.last='Overlay unavailable.'
+            self.last=f'Waystone overlay failed: {type(e).__name__}'
+            self.display([],'Waystone',f'Waystone overlay failed ({type(e).__name__}).',6)
         n=len(check['dangers'])
         self.last=f"Waystone check · {n} dangerous mod{'s' if n!=1 else ''}"
         self.end_busy(generation)

@@ -65,6 +65,7 @@ const assetChunk=callable<[string,number],string>("asset_chunk");
 const rewards=callable<[number,Awaited<ReturnType<typeof scan>>,string,number|undefined],void>("rewards");
 const runeContext=callable<[number,number|undefined],{waystone:boolean,stale?:boolean}>("rune_context");
 const waystoneMarks=callable<[number,unknown[],string[],number|undefined],boolean>("waystone_marks");
+const APP_VERSION="1.2.0";
 const dangerKey="ExileDeck.waystoneOff";
 
 // Waystone danger list. Defaults start from Exiled Exchange 2's map-check defaults; all on by default.
@@ -1479,7 +1480,7 @@ function Panel(){
       {report.error||report.source}
       {report.rows?.map((line,i)=><div key={i} style={{color:line.endsWith("· OK")?"#78decc":"#ffd487"}}>{line}</div>)}
     </div></Row>}
-    <Row><div style={{fontSize:12,opacity:.8}}>v1.0.1 · Asking prices only. Trade estimates use up to 10 low listings. Check the league and filters before selling.</div></Row>
+    <Row><div style={{fontSize:12,opacity:.8}}>ExileDeck v{APP_VERSION} · Asking prices only. Trade estimates use up to 10 low listings. Check the league and filters before selling.</div></Row>
   </PanelSection>
 }
 

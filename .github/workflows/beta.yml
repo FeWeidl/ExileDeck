@@ -81,9 +81,11 @@ jobs:
               plugin['version'] = version
               Path('plugin.json').write_text(json.dumps(plugin, indent=2, ensure_ascii=False) + '\n')
 
-          # Make the installed beta identifiable in the overlay as well.
+          # Make the installed beta identifiable in the side panel and overlay.
           ui = Path('src/index.tsx')
-          ui.write_text(ui.read_text().replace(f'>v{current} · ', f'>v{version} · '))
+          ui_text = ui.read_text()
+          ui_text = re.sub(r'const APP_VERSION="[^"]+"', f'const APP_VERSION="{version}"', ui_text, count=1)
+          ui.write_text(ui_text)
 
           with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
               f.write(f'tag={tag}\nversion={version}\n')
