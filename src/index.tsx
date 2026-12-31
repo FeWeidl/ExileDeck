@@ -1,6 +1,7 @@
 import {scan} from "./runes/scan";
 import {findList} from "./runes/rows";
 import {ocrLines,warmOcr} from "./waystone/ocr";
+import {locateByGeometry, GeometryResult} from "./waystone/geometry";
 import {addEventListener, removeEventListener, callable, definePlugin, useQuickAccessVisible} from "@decky/api";
 import {
   PanelSection,
@@ -64,7 +65,10 @@ const chunk=callable<[number,number],string>("chunk");
 const assetChunk=callable<[string,number],string>("asset_chunk");
 const rewards=callable<[number,Awaited<ReturnType<typeof scan>>,string,number|undefined],void>("rewards");
 const runeContext=callable<[number,number|undefined],{waystone:boolean,stale?:boolean}>("rune_context");
-const waystoneMarks=callable<[number,unknown[],string[],number|undefined],boolean>("waystone_marks");
+type ErrorReport={version?:string,timestamp?:string,action?:string,league?:string,error?:string,http_status?:number|null,api_body?:string,query_json?:string,recovery_steps?:string[],item_text?:string,log_path?:string};
+const waystoneMarks=callable<[number,unknown[],string[],number|undefined,(GeometryResult|null)?],boolean>("waystone_marks");
+const getLastError=callable<[],ErrorReport>("get_last_error");
+const copyLastError=callable<[],{ok?:boolean,copied?:boolean,text?:string,path?:string}>("copy_last_error");
 const setWaystoneOff=callable<[string[]],string[]>("set_waystone_off");
 const APP_VERSION="1.2.0";
 const dangerKey="ExileDeck.waystoneOff";
@@ -217,7 +221,7 @@ async function framePixels(blob:Blob){
   return ctx.getImageData(0,0,canvas.width,canvas.height);
 }
 
-async function waystoneOcr(serial:number,size:number,generation?:number,cx=0.5,cy=0.5){
+async function waystoneOcr(serial:number,size:number,generation?:number,cx=0.5,cy=0.5,modCount=0){
   activeFrame=serial;
   try{
     const pieces:Uint8Array[]=[];
@@ -230,19 +234,27 @@ async function waystoneOcr(serial:number,size:number,generation?:number,cx=0.5,c
     }
     const blob=new Blob(pieces as BlobPart[]);
     const pixels=await framePixels(blob);
+    // Geometry-first (~1-8ms on 1 core): locate mod rows by horizontal projection without OCR.
+    const geo=modCount>0 ? locateByGeometry(pixels,modCount,[cx,cy]) : null;
+    if(geo){
+      if(serial===activeFrame && await stillCurrent(generation)){
+        await waystoneMarks(serial,[],dangerOff(),generation,geo);
+      }
+      return;
+    }
+    // Silent OCR fallback only when geometry row count does not match.
     let lines:unknown[]=[];
     try{
       lines=await ocrLines(pixels,loadBackendAsset,[cx,cy],1500);
     }catch{
-      // OCR failed or exceeded 1.5s budget: fall back to compact card.
       lines=[];
     }
     if(serial===activeFrame && await stillCurrent(generation)){
-      await waystoneMarks(serial,lines,dangerOff(),generation);
+      await waystoneMarks(serial,lines,dangerOff(),generation,null);
     }
   }catch{
     if(serial===activeFrame && await stillCurrent(generation)){
-      await waystoneMarks(serial,[],dangerOff(),generation);
+      await waystoneMarks(serial,[],dangerOff(),generation,null);
     }
   }finally{
     reportBusy(false,generation);
@@ -1306,6 +1318,16 @@ function Panel(){
   const [busy,setBusy]=useState("");
   const [warning,setWarning]=useState("");
   const [report,setReport]=useState<Reply>();
+  const [lastErr,setLastErr]=useState<ErrorReport|null>(null);
+  const [errOpen,setErrOpen]=useState(false);
+  const [errCopied,setErrCopied]=useState("");
+  async function refreshLastErr(){
+    try{
+      const r=await getLastError();
+      setLastErr(r && r.error ? r : null);
+    }catch{}
+  }
+  useEffect(()=>{if(visible)void refreshLastErr();},[visible,result.error,data.error]);
   const item=data.item;
   const isGear=!!item && item.rarity!=="Currency" && item.rarity!=="Gem";
 
@@ -1513,6 +1535,31 @@ function Panel(){
       {report.error||report.source}
       {report.rows?.map((line,i)=><div key={i} style={{color:line.endsWith("· OK")?"#78decc":"#ffd487"}}>{line}</div>)}
     </div></Row>}
+    <Row><ButtonItem layout="below" onClick={()=>{const next=!errOpen;setErrOpen(next);if(next)void refreshLastErr();}}>
+      {errOpen?"Hide last error details":(lastErr?.error?"Last error details (1)":"Last error details")}
+    </ButtonItem></Row>
+    {errOpen && (lastErr?.error ? <>
+      <Row><ButtonItem layout="below" onClick={async()=>{
+        try{
+          const r=await copyLastError();
+          if(r.text && navigator.clipboard?.writeText){
+            try{await navigator.clipboard.writeText(r.text);}catch{}
+          }
+          setErrCopied(r.ok?"Copied report to clipboard":"No report to copy");
+          setTimeout(()=>setErrCopied(""),2500);
+        }catch{setErrCopied("Copy failed");}
+      }}>{errCopied || "Copy report"}</ButtonItem></Row>
+      <Row><div style={{fontSize:11,lineHeight:1.45,fontFamily:"monospace",background:"#131c24",border:"1px solid #2b4254",borderRadius:4,padding:"8px 10px",overflowWrap:"anywhere",whiteSpace:"pre-wrap",color:"#dce9f2"}}>
+        <div style={{color:"#78decc",fontWeight:700}}>ExileDeck v{lastErr.version||APP_VERSION} · {lastErr.timestamp||""}</div>
+        <div style={{color:"#ffd487",fontWeight:700,marginTop:3}}>Error: {lastErr.error}</div>
+        <div style={{marginTop:3}}><b>HTTP:</b> {lastErr.http_status ?? "none"} · <b>League:</b> {lastErr.league||"-"}</div>
+        {!!lastErr.api_body && <div style={{marginTop:4}}><b style={{color:"#ff9b8f"}}>API body:</b><br/>{lastErr.api_body}</div>}
+        <div style={{marginTop:4}}><b style={{color:"#78decc"}}>Recovery:</b> {lastErr.recovery_steps?.length ? lastErr.recovery_steps.join(" ; ") : "none"}</div>
+        {!!lastErr.query_json && <div style={{marginTop:4}}><b style={{color:"#78decc"}}>Query JSON:</b><br/>{lastErr.query_json}</div>}
+        {!!lastErr.item_text && <div style={{marginTop:4}}><b style={{color:"#78decc"}}>Copied item (first 40 lines):</b><br/>{lastErr.item_text}</div>}
+        {!!lastErr.log_path && <div style={{marginTop:4,opacity:.75}}>Saved: {lastErr.log_path}</div>}
+      </div></Row>
+    </> : <Row><div style={{fontSize:12,color:"#9bb4c4"}}>No failed price check recorded this session.</div></Row>)}
     <Row><div style={{fontSize:12,opacity:.8}}>ExileDeck v{APP_VERSION} · Asking prices only. Trade estimates use up to 10 low listings. Check the league and filters before selling.</div></Row>
   </PanelSection>
 }

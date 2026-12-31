@@ -262,6 +262,75 @@ def pace_search():
     search_times.append(time.monotonic())
 
 
+_PLUGIN_VER = None
+last_error_report = {}
+_last_http_diag = {}
+
+
+def _plugin_version():
+    global _PLUGIN_VER
+    if _PLUGIN_VER is None:
+        try:
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'package.json'), 'r', encoding='utf-8') as f:
+                _PLUGIN_VER = str(json.load(f).get('version') or 'unknown')
+        except Exception:
+            _PLUGIN_VER = 'unknown'
+    return _PLUGIN_VER
+
+
+def _log_dir():
+    d = os.environ.get('DECKY_PLUGIN_LOG_DIR') or _runtime_dir()
+    try:
+        os.makedirs(d, exist_ok=True)
+    except OSError:
+        pass
+    return d
+
+
+def _format_error_report(rep):
+    if not rep:
+        return ''
+    steps = rep.get('recovery_steps') or []
+    lines = [
+        f"ExileDeck v{rep.get('version', 'unknown')} · {rep.get('timestamp', '')}",
+        f"Action: {rep.get('action', '')} · League: {rep.get('league', '')}",
+        f"Error: {rep.get('error', '')}",
+        f"HTTP: {rep.get('http_status') or 'none'}",
+        f"API response: {rep.get('api_body') or '(none)'}",
+        f"Recovery: {'; '.join(steps) if steps else '(none)'}",
+        f"Query JSON: {rep.get('query_json') or '(none)'}",
+        "--- Copied item text (first 40 lines) ---",
+        rep.get('item_text') or '(empty)',
+    ]
+    return '\n'.join(lines)
+
+
+def _record_error_report(action, raw, league, err_msg):
+    global last_error_report
+    item_lines = (raw or '').replace('\r', '').splitlines()[:40]
+    rep = dict(
+        version=_plugin_version(),
+        timestamp=time.strftime('%Y-%m-%d %H:%M:%S'),
+        action=str(action or ''),
+        league=str(league or ''),
+        error=str(err_msg or ''),
+        http_status=_last_http_diag.get('http_status'),
+        api_body=_last_http_diag.get('api_body', ''),
+        query_json=_last_http_diag.get('query_json', ''),
+        recovery_steps=list(_last_http_diag.get('recovery_steps') or []),
+        item_text='\n'.join(item_lines),
+    )
+    log_path = os.path.join(_log_dir(), 'last_error_report.txt')
+    rep['log_path'] = log_path
+    last_error_report = rep
+    try:
+        with open(log_path, 'w', encoding='utf-8') as f:
+            f.write(_format_error_report(rep) + '\n')
+    except OSError:
+        pass
+    return rep
+
+
 def request(url, body=None, ttl=300):
     _load_rate_state()
     label = stage_for(url)
@@ -286,6 +355,9 @@ def request(url, body=None, ttl=300):
             time.sleep(pol_wait)
     if label=="Search":
         pace_search()
+        if body is not None:
+            _last_http_diag['url'] = url
+            _last_http_diag['query_json'] = json.dumps(body, ensure_ascii=False)[:1600]
     req = Request(url, data=json.dumps(body).encode() if body else None,
                   headers={"User-Agent": AGENT, "Content-Type": "application/json",
                            "Accept": "application/json"})
@@ -307,12 +379,16 @@ def request(url, body=None, ttl=300):
     if host == 'Trade':
         update_ggg_limits(label, headers)
     if code == 429:
+        _last_http_diag['http_status'] = 429
+        _last_http_diag['api_body'] = payload.decode('utf-8', 'replace')[:1200] if payload else ''
         retry = next((v for k, v in headers.items() if k.lower() == 'retry-after'), '60')
         delay = max(1,int(retry)) if str(retry).isdigit() else 60
         wait_until[host] = time.monotonic() + delay
         _save_rate_state()
         raise ValueError(f"{label} · HTTP 429. Retry in {delay}s.")
     if code != 200:
+        _last_http_diag['http_status'] = code
+        _last_http_diag['api_body'] = payload.decode('utf-8', 'replace')[:1200] if payload else ''
         api_msg = ''
         if payload:
             try:
@@ -1026,8 +1102,35 @@ async def watch(plugin):
         displays.clear()
 
 
+_HEADER_NOISE_RE = re.compile(
+    r'^(?:You cannot use this item\b.*|Unidentified|Corrupted|Mirrored|Split|Sanctified|Desecrated|Foil Unique|Equipped(?::.*)?|Note:.*)$',
+    re.I,
+)
+
+
+def _clean_item_text(raw):
+    if not isinstance(raw, str):
+        return ''
+    return raw.lstrip('\ufeff').replace('\r', '').replace('\u00a0', ' ')
+
+
 def valid(raw):
-    return len(raw) < 16000 and bool(re.match(r'^(Item Class: [^\n]+\n)?Rarity: ',raw))
+    cleaned = _clean_item_text(raw).strip()
+    if not cleaned or len(cleaned) >= 16000:
+        return False
+    # Allow PoE2 warning/notice lines (e.g. "You cannot use this item. Its stats will be ignored")
+    # at the very top or between Item Class and Rarity.
+    top_lines = [l.strip() for l in re.split(r'\n-{5,}\n', cleaned, maxsplit=2)[0].splitlines() if l.strip()]
+    filtered = [l for l in top_lines if not _HEADER_NOISE_RE.match(l)]
+    if filtered and re.match(r'^(?:Item Class: [^\n]+\n)?Rarity: ', '\n'.join(filtered)):
+        return True
+    # Also handle notice line followed by -------- before Item Class / Rarity
+    parts = re.split(r'\n-{5,}\n', cleaned)
+    for sec in parts[:2]:
+        sec_lines = [l.strip() for l in sec.splitlines() if l.strip() and not _HEADER_NOISE_RE.match(l.strip())]
+        if sec_lines and re.match(r'^(?:Item Class: [^\n]+\n)?Rarity: ', '\n'.join(sec_lines)):
+            return True
+    return False
 
 
 def gem_names():
@@ -1861,6 +1964,82 @@ def _norm_name(text):
     return re.sub(r'\s+', ' ', text).strip()
 
 
+_KNOWN_TYPES_CACHE = [0.0, set()]
+_KNOWN_UNIQUES_CACHE = [0.0, {}]
+
+
+def _load_known_items():
+    now = time.monotonic()
+    if _KNOWN_TYPES_CACHE[0] > now and _KNOWN_TYPES_CACHE[1]:
+        return _KNOWN_TYPES_CACHE[1], _KNOWN_UNIQUES_CACHE[1]
+    try:
+        data = request(TRADE + 'data/items', ttl=86400)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return set(), {}
+    types = set()
+    uniques = {}
+    for g in data.get('result') or []:
+        if not isinstance(g, dict):
+            continue
+        for e in g.get('entries') or []:
+            if not isinstance(e, dict):
+                continue
+            if isinstance(e.get('type'), str) and e['type']:
+                types.add(e['type'])
+            if isinstance(e.get('name'), str) and e['name'] and (e.get('flags') or {}).get('unique'):
+                uniques[_norm_name(e['name']).casefold()] = e['name']
+    if types:
+        _KNOWN_TYPES_CACHE[0] = now + 86400
+        _KNOWN_TYPES_CACHE[1] = types
+        _KNOWN_UNIQUES_CACHE[0] = now + 86400
+        _KNOWN_UNIQUES_CACHE[1] = uniques
+    return types, uniques
+
+
+def known_base_types():
+    """All valid base type strings from live /api/trade2/data/items (24h cached)."""
+    return _load_known_items()[0]
+
+
+def known_unique_names():
+    """Map of normalized lowercase unique name -> canonical GGG name from live /data/items."""
+    return _load_known_items()[1]
+
+
+def _sanitize_query_type(q, category=None):
+    """Validate q['type'] and q['name'] against live /data/items right before every search."""
+    t = q.get('type')
+    if t:
+        known = known_base_types()
+        if known and t not in known:
+            _last_http_diag.setdefault('recovery_steps', []).append(f"pre-flight dropped unknown type: {t}")
+            _log('warning', f"ExileDeck pre-flight dropped unknown type={t!r} (not in /data/items)")
+            q.pop('type', None)
+            if not q.get('name') and category:
+                tf = q.setdefault('filters', {}).setdefault('type_filters', {}).setdefault('filters', {})
+                tf.setdefault('category', {'option': category})
+    name = q.get('name')
+    if name:
+        u_map = known_unique_names()
+        if u_map:
+            key = _norm_name(name).casefold()
+            if key in u_map:
+                q['name'] = u_map[key]
+            else:
+                import difflib
+                close = difflib.get_close_matches(key, list(u_map.keys()), n=1, cutoff=0.84)
+                if close:
+                    matched = u_map[close[0]]
+                    _last_http_diag.setdefault('recovery_steps', []).append(f"pre-flight fuzzy-matched name: {name} -> {matched}")
+                    _log('warning', f"ExileDeck pre-flight fuzzy-matched unique name {name!r} -> {matched!r}")
+                    q['name'] = matched
+                else:
+                    _last_http_diag.setdefault('recovery_steps', []).append(f"pre-flight dropped unknown name: {name}")
+                    _log('warning', f"ExileDeck pre-flight dropped unknown unique name={name!r} (not in /data/items)")
+                    q.pop('name', None)
+    return q
+
+
 def unique_base_for(name, current_base=''):
     """Return a trade2 base type ONLY if the unique name exists on >1 distinct non-Runemastered base
     in /data/items AND current_base matches one of them. Otherwise return None (search by name alone)."""
@@ -1901,15 +2080,27 @@ def unique_candidates(base):
 
 
 def parse(raw):
+    raw = _clean_item_text(raw)
     if not valid(raw):
         raise ValueError(f"No item found. Select an English item and press {active_hotkey}.")
-    parts = re.split(r'\n-{5,}\n', raw.replace('\r', '').strip())
-    header = parts[0].splitlines()
-    rarity = next(line[8:] for line in header if line.startswith('Rarity: '))
-    names = header[header.index('Rarity: ' + rarity) + 1:]
-    item_class = header[0][12:].strip() if header[0].startswith('Item Class: ') else ''
+    parts = re.split(r'\n-{5,}\n', raw.strip())
+    hdr_idx = next(
+        (i for i, sec in enumerate(parts[:2]) if any(l.strip().startswith('Rarity: ') for l in sec.splitlines())),
+        0,
+    )
+    header = [line.strip() for line in parts[hdr_idx].splitlines() if line.strip()]
+    rarity_idx = next(i for i, line in enumerate(header) if line.startswith('Rarity: '))
+    rarity = header[rarity_idx][8:].strip()
+    names = [line.strip() for line in header[rarity_idx + 1:] if line.strip() and not _HEADER_NOISE_RE.match(line.strip())]
+    if not names and hdr_idx + 1 < len(parts):
+        # PoE2 can place "You cannot use this item. Its stats will be ignored" followed by -------- before the name.
+        cand = [l.strip() for l in parts[hdr_idx + 1].splitlines() if l.strip() and not _HEADER_NOISE_RE.match(l.strip())]
+        if 1 <= len(cand) <= 2 and not any(':' in l for l in cand):
+            names = cand
+    ic_line = next((l for l in header if l.startswith('Item Class: ')), '')
+    item_class = ic_line[12:].strip() if ic_line else ''
     if names and (re.fullmatch(r'Uncut (Skill|Support|Spirit) Gem(?: \(Level \d+\))?', names[-1]) or
-                  re.match(r'Item Class: (?:Skill|Support|Spirit|Meta) Gems?$', header[0])):
+                  re.match(r'^(?:Skill|Support|Spirit|Meta) Gems?$', item_class)):
         rarity = 'Gem'
     # Socketables (runes, soul cores, idols) are "Item Class: Augment"; price them like currency.
     socketable = item_class == 'Augment'
@@ -2017,7 +2208,9 @@ def _quote_result(ident, value, rates, source):
 
 def trade_name_quote(name, league):
     '''Fallback: lowest online trade listings for an item searched by its base type name.'''
-    q = dict(status={'option':'available'}, type=_norm_name(name), stats=[dict(type='and', filters=[])])
+    q = _sanitize_query_type(dict(status={'option':'available'}, type=_norm_name(name), stats=[dict(type='and', filters=[])]))
+    if not q.get('type'):
+        return None
     search_url = TRADE + 'search/poe2/' + quote(league, safe='')
     try:
         result = request(search_url, dict(query=q, sort={'price': 'asc'}), 180)
@@ -2386,9 +2579,11 @@ def _diagnose_400(search_url, q, orig_err):
         try:
             res = request(search_url, dict(query=q_try, sort={'price': 'asc'}), 180)
             note = f"HTTP 400 · dropped rejected filter: {culprit}"
+            _last_http_diag.setdefault('recovery_steps', []).append(f"drop {culprit} -> OK")
             _log('warning', f"ExileDeck 400 recovered: {note}")
             return res, note
         except ValueError as e2:
+            _last_http_diag.setdefault('recovery_steps', []).append(f"drop {culprit} -> {str(e2)[:60]}")
             if 'HTTP 400' not in str(e2):
                 raise orig_err
             continue
@@ -2431,6 +2626,7 @@ def trade_rows(item, league, status, bounds, opts=None):
         q['filters'] = gem_filters(item)
     if item['rarity'] == 'Unique':
         q['name'] = _norm_name(item['name'])
+    _sanitize_query_type(q, category=item.get('category'))
     search_url = TRADE + 'search/poe2/' + quote(league, safe='')
     retry_note = None
     try:
@@ -2627,6 +2823,8 @@ def price(item, league, selected, auto=False):
 
 
 def run(action, raw, league, selected):
+    if action in ('auto', 'price'):
+        _last_http_diag.clear()
     try:
         if action == 'diagnostics':
             return diagnostics(league)
@@ -2637,11 +2835,20 @@ def run(action, raw, league, selected):
         if action == 'read':
             return dict(item=parse(raw), raw=raw)
         if action in ('auto', 'price'):
-            return price(parse(raw), league, selected, auto=action == 'auto')
+            res = price(parse(raw), league, selected, auto=action == 'auto')
+            if isinstance(res, dict) and res.get('error'):
+                _record_error_report(action, raw, league, res['error'])
+            return res
     except ValueError as e:
-        return dict(error=str(e) if not isinstance(e, json.JSONDecodeError) else 'Invalid market response.')
+        msg = str(e) if not isinstance(e, json.JSONDecodeError) else 'Invalid market response.'
+        if action in ('auto', 'price', 'read'):
+            _record_error_report(action, raw, league, msg)
+        return dict(error=msg)
     except (OSError, KeyError, TypeError, IndexError, AttributeError, ZeroDivisionError, StopIteration) as e:
-        return dict(error=f"{action} · Unexpected data ({type(e).__name__}). Run Test connection.")
+        msg = f"{action} · Unexpected data ({type(e).__name__}). Run Test connection."
+        if action in ('auto', 'price', 'read'):
+            _record_error_report(action, raw, league, msg)
+        return dict(error=msg)
     return dict(error='Unknown action.')
 
 
@@ -2979,7 +3186,8 @@ class Plugin:
             return False
         self.frame = data
         self.serial += 1
-        await decky.emit('waystone_ocr', self.serial, len(self.frame), generation, cx, cy)
+        mod_count = len(waystone_mods(raw))
+        await decky.emit('waystone_ocr', self.serial, len(self.frame), generation, cx, cy, mod_count)
         return True
 
     async def scan_runeshape(self,display_name=None,generation=None):
@@ -3028,8 +3236,8 @@ class Plugin:
         _log('info', f"ExileDeck F10 not a waystone (copied={len(raw)} chars)")
         return dict(waystone=False, copied=bool(raw))
 
-    async def waystone_marks(self,serial,lines,disabled=None,generation=None):
-        """Match OCR lines of the captured frame to the copied waystone's mods and mark dangerous ones."""
+    async def waystone_marks(self,serial,lines,disabled=None,generation=None,geo=None):
+        """Locate waystone mod rows (geometry-first, OCR fallback) and mark dangerous ones."""
         touch_activity()
         if serial!=self.serial or not ui_current(self, generation):
             return False
@@ -3038,7 +3246,11 @@ class Plugin:
             self.end_busy(generation)
             return False
         check=waystone_check(raw, disabled if isinstance(disabled, list) else [])
-        located=locate_mods(check['mods'], lines if isinstance(lines, list) else [])
+        located=None
+        if isinstance(geo, dict) and isinstance(geo.get('boxes'), list) and len(geo['boxes']) == len(check['mods']):
+            located=dict(tooltip=geo.get('tooltip'), boxes={i: b for i, b in enumerate(geo['boxes'])})
+        if located is None:
+            located=locate_mods(check['mods'], lines if isinstance(lines, list) else [])
         marks=[]
         missing=False
         for d in check['dangers']:
@@ -3146,6 +3358,27 @@ class Plugin:
         if isinstance(key,str) and (key in HOTKEYS or key=='Off'):
             active_rune_hotkey=key
         return active_rune_hotkey
+
+    async def get_last_error(self):
+        return dict(last_error_report) if last_error_report else {}
+
+    async def copy_last_error(self):
+        text = _format_error_report(last_error_report)
+        if not text:
+            return dict(ok=False, text='', path='')
+        copied = False
+        for cmd in (['xclip', '-selection', 'clipboard'], ['xsel', '--clipboard', '--input']):
+            if shutil.which(cmd[0]):
+                try:
+                    env = dict(os.environ)
+                    if getattr(self, 'display_name', None):
+                        env['DISPLAY'] = self.display_name
+                    subprocess.run(cmd, input=text.encode('utf-8'), env=env, timeout=2, check=False)
+                    copied = True
+                    break
+                except Exception:
+                    pass
+        return dict(ok=True, copied=copied, text=text, path=last_error_report.get('log_path', ''))
 
     async def query(self,action,raw,league,selected):
         touch_activity()
