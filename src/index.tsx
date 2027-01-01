@@ -928,7 +928,7 @@ function PriceOverlayModal({
               <div style={{fontSize:10,color:"#9bb4c4",marginBottom:3}}>
                 {l.base && l.base!==l.item_name ? l.base : ""}
                 {l.ilvl ? `${l.base && l.base!==l.item_name ? " · " : ""}iLvl ${l.ilvl}` : ""}
-                {l.sockets ? ` · ${l.sockets} sockets` : ""}
+                {l.sockets ? ` · ${l.sockets} ${l.sockets===1?"socket":"sockets"}` : ""}
                 {l.corrupted ? " · CORRUPTED" : ""}
                 {l.age ? ` · ${l.age} ago` : ""}
               </div>
