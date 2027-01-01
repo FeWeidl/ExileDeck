@@ -1550,6 +1550,19 @@ CATEGORIES = {
 # Magic-only items whose price depends on the base and on every affix.
 FLASK_RELIC_CLASSES = ('Charms', 'Life Flasks', 'Mana Flasks', 'Relics')
 
+# Lowest item level that unlocks every modifier tier (poe2db, 2027-01-01). Higher levels add nothing.
+TOP_TIER_ILVL = 82
+TOP_TIER_ILVL_BY_CATEGORY = {'weapon.wand': 80, 'weapon.staff': 80}
+
+
+def search_ilvl(item):
+    """Item level to search from: the item's own, capped where no better tier is left."""
+    category = item.get('category') or ''
+    if item.get('rarity') == 'Unique' or not category.startswith(('armour.', 'weapon.', 'accessory.')):
+        return item['ilvl']
+    return min(item['ilvl'], TOP_TIER_ILVL_BY_CATEGORY.get(category, TOP_TIER_ILVL))
+
+
 MOD_KINDS = ('explicit', 'implicit', 'enchant', 'rune', 'fractured', 'desecrated')
 
 META_LINE = re.compile(
@@ -1717,8 +1730,9 @@ def parse_mods(parts, by_kind, item_class=''):
                 'implicit': ('implicit',),
                 'enchant': ('enchant',),
                 'rune': ('rune', 'enchant'),
-                'fractured': ('fractured', 'explicit'),
-                'desecrated': ('desecrated', 'explicit'),
+                # Trade's explicit ids also match fractured and desecrated rolls; the other ids match only their own kind.
+                'fractured': ('explicit', 'fractured'),
+                'desecrated': ('explicit', 'desecrated'),
             }.get(kind, ('explicit',))
             stat_id = None
             negated = False
@@ -1740,6 +1754,8 @@ def parse_mods(parts, by_kind, item_class=''):
                 bucket = by_kind.get('sanctum' if item_class == 'Relics' else matched_kind, {})
                 stat_id, negated = next(((bucket[p], neg) for p, neg in flask_relic_patterns(pattern, item_class)
                                          if p in bucket), (None, False))
+            if kind in ('fractured', 'desecrated'):
+                matched_kind = kind  # keep the tag in the overlay
             hashes = pattern.count('#')
             if stat_id and hashes <= 2 and not re.search(r'-\d', clean):
                 nums = [float(x) for x in re.findall(r'\d+(?:\.\d+)?', clean)]
@@ -2456,6 +2472,7 @@ def parse(raw):
     ilvl_m = re.search(r'(?m)^Item Level:\s*(\d+)', raw)
     if ilvl_m:
         item['ilvl'] = int(ilvl_m[1])
+        item['ilvl_min'] = search_ilvl(item)
     if 'Corrupted' in raw.splitlines():
         item['corrupted'] = True
     if rarity == 'Gem':
@@ -2989,7 +3006,7 @@ def trade_rows(item, league, status, bounds, opts=None):
     if bounds.get(QUALITY_ID):
         type_f['quality'] = {'min': bounds[QUALITY_ID]}
     if opts.get('use_ilvl') and item.get('ilvl'):
-        type_f['ilvl'] = {'min': item['ilvl']}
+        type_f['ilvl'] = {'min': search_ilvl(item)}
     q['filters'] = {'type_filters': {'filters': type_f}}
     if equipment:
         q['filters']['equipment_filters'] = {'filters': equipment}

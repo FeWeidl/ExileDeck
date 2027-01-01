@@ -374,7 +374,7 @@ class OverlayTests(_NoLiveItems):
         sent_q = req.call_args_list[0].args[1]['query']
         self.assertEqual(sent_q['type'], 'Gold Ring')
         self.assertEqual(sent_q['status'], {'option': 'any'})
-        self.assertEqual(sent_q['filters']['type_filters']['filters']['ilvl'], {'min': 84})
+        self.assertEqual(sent_q['filters']['type_filters']['filters']['ilvl'], {'min': 82})
         self.assertEqual(sent_q['filters']['misc_filters']['filters']['corrupted'], {'option': 'false'})
 
     def test_currency_icon_attachment(self):
@@ -819,6 +819,58 @@ class ExceptionalItemTests(_NoLiveItems):
         for raw in cases:
             with self.subTest(raw=raw), patch('main.request', return_value=STATS_FIXTURE):
                 self.assertNotIn('exceptional', main.parse(raw))
+
+
+class SpecialModSearchTests(unittest.TestCase):
+    STATS = {'result': [
+        {'id': 'explicit', 'entries': [{'id': 'explicit.life', 'text': '# to maximum Life'},
+                                       {'id': 'explicit.ms', 'text': '#% increased Movement Speed'}]},
+        {'id': 'fractured', 'entries': [{'id': 'fractured.life', 'text': '# to maximum Life'},
+                                        {'id': 'fractured.only', 'text': '#% increased Mana Regeneration Rate'}]},
+        {'id': 'desecrated', 'entries': [{'id': 'desecrated.ms', 'text': '#% increased Movement Speed'}]},
+    ]}
+
+    def mods(self, lines):
+        with patch('main.request', return_value=self.STATS):
+            return main.parse('Rarity: Rare\nStorm Stride\nSekhema Sandals\n--------\n' + lines)['mods']
+
+    def test_fractured_and_desecrated_search_the_normal_modifier(self):
+        # The explicit id also matches fractured and desecrated rolls, not the other way round.
+        mods = self.mods('+113 to maximum Life (fractured)\n30% increased Movement Speed (desecrated)')
+        self.assertEqual([m['id'] for m in mods], ['explicit.life', 'explicit.ms'])
+
+    def test_kind_stays_visible(self):
+        mods = self.mods('+113 to maximum Life (fractured)\n30% increased Movement Speed (desecrated)')
+        self.assertEqual([m['kind'] for m in mods], ['fractured', 'desecrated'])
+
+    def test_modifier_without_a_normal_id_keeps_its_own(self):
+        mods = self.mods('20% increased Mana Regeneration Rate (fractured)')
+        self.assertEqual([(m['id'], m['kind']) for m in mods], [('fractured.only', 'fractured')])
+
+
+class ItemLevelCapTests(unittest.TestCase):
+    def minimum(self, category, ilvl, rarity='Rare'):
+        return main.search_ilvl(dict(category=category, ilvl=ilvl, rarity=rarity))
+
+    def test_level_above_the_last_tier_is_capped(self):
+        for category, cap in [('armour.chest', 82), ('accessory.ring', 82), ('weapon.bow', 82),
+                              ('weapon.sceptre', 82), ('weapon.wand', 80), ('weapon.staff', 80)]:
+            with self.subTest(category=category):
+                self.assertEqual(self.minimum(category, 84), cap)
+                self.assertEqual(self.minimum(category, cap), cap)
+
+    def test_lower_level_is_kept(self):
+        self.assertEqual(self.minimum('armour.chest', 81), 81)
+        self.assertEqual(self.minimum('weapon.wand', 75), 75)
+
+    def test_exact_level_without_a_known_cap(self):
+        self.assertEqual(self.minimum('map.waystone', 84), 84)
+        self.assertEqual(self.minimum(None, 84), 84)
+        self.assertEqual(self.minimum('armour.chest', 84, 'Unique'), 84)
+
+    def test_parsed_item_carries_the_searched_level(self):
+        item = main.parse('Item Class: Wands\nRarity: Normal\nWithered Wand\n--------\nItem Level: 84\n')
+        self.assertEqual((item['ilvl'], item['ilvl_min']), (84, 80))
 
 
 class IdleMemoryTests(unittest.TestCase):
@@ -1664,11 +1716,11 @@ class RepeatedModTests(_NoLiveItems):
         self.assertEqual((mod['label'], mod['roll'], mod['parts']),
                          ('6.6 Life Regeneration per second', 6.6, '1.1 + 2.2 + 3.3'))
 
-    def test_different_ids_stay_separate(self):
+    def test_fractured_and_normal_rolls_add_up_but_implicits_do_not(self):
         mods = self.mods('+40 to maximum Life (implicit)\n--------\n+98 to maximum Life\n'
                          '100% increased Physical Damage (fractured)\n50% increased Physical Damage\n')
         self.assertEqual({k: m['roll'] for k, m in mods.items()},
-                         {'implicit.life': 40, 'explicit.life': 98, 'fractured.phys': 100, 'explicit.phys': 50})
+                         {'implicit.life': 40, 'explicit.life': 98, 'explicit.phys': 150})
 
     def test_every_line_below_an_implicit_header_is_implicit(self):
         mods = self.mods('{ Implicit Modifier }\n+40(30-50) to maximum Life\n+10(5-15) to Strength\n--------\n'
