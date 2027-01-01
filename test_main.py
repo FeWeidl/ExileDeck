@@ -1,8 +1,20 @@
+import asyncio
+import os
+import inspect
 import unittest, time, types
 from unittest.mock import patch
 import main
 
-class Tests(unittest.TestCase):
+class _NoLiveItems(unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        p1 = patch('main.known_base_types', return_value=set())
+        p2 = patch('main.known_unique_names', return_value={})
+        p1.start(); p2.start()
+        self.addCleanup(p1.stop); self.addCleanup(p2.stop)
+
+
+class Tests(_NoLiveItems):
     def test_non_item(self):
         with self.assertRaises(ValueError):
             main.parse('private text')
@@ -26,8 +38,9 @@ class Tests(unittest.TestCase):
         self.assertEqual(rows,['2 chaos  ·  1–3  (n=2)','5 divine  ·  5–5  (n=1)'])
 
     def test_unidentified(self):
-        with self.assertRaises(ValueError):
-            main.parse('Rarity: Unique\nGold Ring\n--------\nUnidentified')
+        item=main.parse('Rarity: Unique\nGold Ring\n--------\nUnidentified')
+        self.assertTrue(item['unidentified'])
+        self.assertEqual(item['base'],'Gold Ring')
 
     @patch('main.request')
     def test_advanced_roll(self,req):
@@ -113,8 +126,9 @@ class NetworkTests(unittest.TestCase):
                 main.request(main.TRADE+'data/leagues')
 
 @patch('main.leagues',return_value=['Standard'])
-class AutoTests(unittest.TestCase):
+class AutoTests(_NoLiveItems):
     def setUp(self):
+        super().setUp()
         self.item=dict(name='Grim Knot',base='Gold Ring',rarity='Rare',mods=[
             dict(label='+40% to Fire Resistance',id='fire',roll=40,min=32),
             dict(label='+90 to maximum Life',id='life',roll=90,min=72)])
@@ -167,8 +181,9 @@ class AutoTests(unittest.TestCase):
         self.assertNotIn('fewer filters',r['error'])
         self.assertEqual(req.call_count,2)
 
+    @patch('main.unique_base_for', side_effect=lambda name, base='': base)
     @patch('main.request')
-    def test_unique_stays_unique(self,req,_):
+    def test_unique_stays_unique(self,req,_,__):
         req.side_effect=[self.empty,self.hit,self.offer]
         r=main.run('auto','Rarity: Unique\nAstramentis\nStellar Amulet','Standard',[])
         self.assertIn('Offline possible',r['match'])
@@ -213,7 +228,7 @@ class RuneTests(unittest.TestCase):
             self.assertEqual(main.newest_shot(0)[1],shot)
             self.assertIsNone(main.newest_shot(main.time.time_ns()+1))
 
-class GemTests(unittest.TestCase):
+class GemTests(_NoLiveItems):
     def test_advanced_gem(self):
         item=main.parse('Item Class: Skill Gems\r\nRarity: Gem\r\nSpark\r\n--------\r\nSpell\r\n'
                         'Level: 20 (Max)\r\nQuality: +20%\r\n--------\r\nRequires: Level 90\r\n'
@@ -260,7 +275,7 @@ class GemTests(unittest.TestCase):
         self.assertEqual(q2['filters']['type_filters']['filters']['quality'],{'min':0,'max':0})
         self.assertEqual(q2['filters']['misc_filters']['filters']['gem_sockets'],{'min':4,'max':4})
 
-class QuoteTests(unittest.TestCase):
+class QuoteTests(_NoLiveItems):
     @patch('main.leagues',return_value=['Standard'])
     @patch('main.request')
     def test_inexact_and_priced_only(self,req,_):
@@ -283,7 +298,7 @@ class QuoteTests(unittest.TestCase):
         self.assertEqual(main.match_total({'total':10000}),'10,000')
 
 
-class OverlayTests(unittest.TestCase):
+class OverlayTests(_NoLiveItems):
     @patch('main.request')
     def test_parse_rich_poe2_rare(self, req):
         req.return_value = {'result': [
@@ -491,7 +506,7 @@ def trade_reply():
     ]
 
 
-class FeedbackTests(unittest.TestCase):
+class FeedbackTests(_NoLiveItems):
     def parse(self, raw):
         with patch('main.request', return_value=STATS_FIXTURE):
             return main.parse(raw)
@@ -520,8 +535,17 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual(ex['pseudo.pseudo_total_life']['roll'], 150)
         self.assertFalse(ex['pseudo.pseudo_total_life']['default'])
 
-    def test_single_resistance_has_no_pseudo(self):
+    def test_single_resistance_uses_pseudo_on_rares(self):
         item = self.parse("Item Class: Rings\nRarity: Rare\nA\nGold Ring\n--------\n+25% to Fire Resistance\n")
+        ex = self.extras(item)
+        self.assertEqual(ex['pseudo.pseudo_total_elemental_resistance']['roll'], 25)
+        magic = self.parse("Item Class: Rings\nRarity: Magic\nGold Ring of the Whelpling\n--------\n+25% to Fire Resistance\n")
+        self.assertIn('pseudo.pseudo_total_elemental_resistance', self.extras(magic))
+        attr = self.parse("Item Class: Rings\nRarity: Rare\nA\nGold Ring\n--------\n+25 to Strength\n")
+        self.assertEqual(self.extras(attr)['pseudo.pseudo_total_attributes']['roll'], 25)
+
+    def test_single_resistance_has_no_pseudo_on_uniques(self):
+        item = self.parse("Item Class: Amulets\nRarity: Unique\nX\nGold Amulet\n--------\n+25% to Fire Resistance\n")
         self.assertNotIn('pseudo.pseudo_total_elemental_resistance', self.extras(item))
 
     def test_minion_resistance_is_not_counted(self):
@@ -709,7 +733,7 @@ def _overview(primary='divine', rates=None, items=(), lines=()):
             'items': [{'id': i, 'name': n} for i, n in items], 'lines': list(lines)}
 
 
-class SocketablePriceTests(unittest.TestCase):
+class SocketablePriceTests(_NoLiveItems):
     RUNE = "Item Class: Augment\nRarity: Currency\nLesser Iron Rune\n--------\nStack Size: 1/10\n--------\n"
 
     def test_rune_parsed_as_socketable_currency(self):
@@ -874,3 +898,746 @@ class UiDismissTests(unittest.TestCase):
         self.assertFalse(p.modal_open)
         self.assertIsNone(p.panel)
         self.assertFalse(main.ui_active(p))
+
+
+STATS = {'result': [
+    {'id': 'explicit', 'entries': [
+        {'id': 'es_inc', 'text': '#% increased Energy Shield'},
+        {'id': 'light_res', 'text': '#% to Lightning Resistance'},
+        {'id': 'max_light', 'text': '#% to Maximum Lightning Resistance'},
+        {'id': 'mana_regen', 'text': '#% increased Mana Regeneration Rate'},
+        {'id': 'mana_regen_stat', 'text': '#% increased Mana Regeneration Rate while stationary'},
+        {'id': 'str', 'text': '# to Strength'},
+        {'id': 'int', 'text': '# to Intelligence'},
+        {'id': 'adds', 'text': 'Adds # to # Lightning Damage'},
+    ]},
+    {'id': 'implicit', 'entries': [{'id': 'charm', 'text': 'Has # Charm Slots'}]},
+]}
+
+UNIQUE = '''Item Class: Foci
+Rarity: Unique
+The Eternal Spark
+Crystal Focus
+--------
+Energy Shield: 44 (augmented)
+--------
+Item Level: 81
+--------
+{ Unique Modifier }
+56(50-70)% increased Energy Shield
+{ Unique Modifier }
+40% increased Mana Regeneration Rate while stationary
+{ Unique Modifier }
++26(20-30)% to Lightning Resistance
+{ Unique Modifier }
++5% to Maximum Lightning Resistance
+{ Unique Modifier }
+40% increased Mana Regeneration Rate
+'''
+
+
+class V13Tests(_NoLiveItems):
+    @patch('main.request', return_value=STATS)
+    def test_unique_roll_ranges_hide_fixed(self, req):
+        item = main.parse(UNIQUE)
+        labels = [m['label'] for m in item['mods']]
+        self.assertEqual(labels, ['56% increased Energy Shield', '+26% to Lightning Resistance'])
+        self.assertEqual(item['mods'][0]['range_text'], '56 (50–70)')
+        self.assertEqual((item['mods'][1]['roll_lo'], item['mods'][1]['roll_hi']), (20, 30))
+        # 26 is 60% of the way from 20 to 30; 80% of that position -> 20 + 4.8
+        self.assertEqual(item['mods'][1]['min'], 24)
+        self.assertTrue(item['advanced'])
+
+    @patch('main.request', return_value=STATS)
+    def test_unique_without_advanced_text_keeps_mods(self, req):
+        item = main.parse(UNIQUE.replace('(50-70)', '').replace('(20-30)', ''))
+        self.assertEqual(len(item['mods']), 5)
+        self.assertNotIn('advanced', item)
+
+    def test_unique_range_min_positions(self):
+        self.assertEqual(main.unique_range_min(35, 20, 40, 80), 32)
+        self.assertEqual(main.unique_range_min(20, 20, 40, 80), 20)
+        self.assertIsNone(main.unique_range_min(35, 20, 40, 0))
+        self.assertEqual(main.unique_range_min(40, 50, 40, 100), 40)
+
+    @patch('main.leagues', return_value=['Standard'])
+    @patch('main.request', return_value=STATS)
+    def test_unique_auto_includes_variable_mods(self, req, _):
+        item = main.parse(UNIQUE)
+        status, bounds, match, opts = next(main.plans(item, [], True))
+        self.assertIn('light_res', bounds)
+        self.assertEqual(bounds['light_res'], 24)
+
+    def test_unidentified_matching(self):
+        items = {'result': [{'entries': [
+            {'type': 'Gold Ring', 'name': 'Andvarius', 'flags': {'unique': True}},
+            {'type': 'Gold Ring', 'name': "Ventor's Gamble", 'flags': {'unique': True}},
+            {'type': 'Gold Ring'},
+            {'type': 'Unset Ring', 'name': 'Bursting Decay', 'flags': {'unique': True}},
+        ]}]}
+        with patch('main.request', return_value=items):
+            self.assertEqual(main.unique_candidates('Gold Ring'), ['Andvarius', "Ventor's Gamble"])
+            self.assertEqual(main.unique_candidates('Unset Ring'), ['Bursting Decay'])
+            self.assertEqual(main.unique_candidates('Iron Ring'), [])
+
+    @patch('main.leagues', return_value=['Standard'])
+    def test_unidentified_multiple_asks_to_choose(self, _):
+        item = main.parse('Item Class: Rings\nRarity: Unique\nGold Ring\n--------\nUnidentified')
+        with patch('main.unique_candidates', return_value=['Andvarius', "Ventor's Gamble"]):
+            res = main.price(item, 'Standard', [], auto=True)
+        self.assertEqual(res['choose'], ['Andvarius', "Ventor's Gamble"])
+
+    @patch('main.leagues', return_value=['Standard'])
+    def test_unidentified_single_is_auto_picked(self, _):
+        item = main.parse('Rarity: Unique\nUnset Ring\n--------\nUnidentified')
+        seen = {}
+        def fake_rows(it, league, status, bounds, opts=None):
+            seen['name'] = it['name']
+            return dict(total='1', sample=1, quotes=[], rows=['1 divine'], listings=[])
+        with patch('main.unique_candidates', return_value=['Bursting Decay']), patch('main.trade_rows', side_effect=fake_rows):
+            res = main.price(item, 'Standard', [], auto=True)
+        self.assertEqual(seen['name'], 'Bursting Decay')
+        self.assertIn('Unidentified · priced as Bursting Decay', res['details'])
+
+    @patch('main.leagues', return_value=['Standard'])
+    def test_unidentified_choice_must_match_base(self, _):
+        item = main.parse('Rarity: Unique\nGold Ring\n--------\nUnidentified')
+        with patch('main.unique_candidates', return_value=['Andvarius', "Ventor's Gamble"]):
+            res = main.price(item, 'Standard', {'unique': 'Headhunter'}, auto=True)
+        self.assertEqual(res['choose'], ['Andvarius', "Ventor's Gamble"])
+
+    def test_stack_size(self):
+        item = main.parse('Item Class: Stackable Currency\nRarity: Currency\nExalted Orb\n--------\nStack Size: 1,200/5,000\n')
+        self.assertEqual((item['stack'], item['stack_max']), (1200, 5000))
+        res = dict(source='poe.ninja · per unit', quotes=[dict(name='Divine', amount='0.5')])
+        main.add_stack_value(res, dict(stack=7, stack_max=20))
+        self.assertEqual(res['stack']['rows'][0]['have'], '3.5')
+        self.assertEqual(res['stack']['rows'][0]['full'], '10')
+        res2 = dict(source='Trade · lowest listings · median', quotes=[dict(name='Divine', amount='0.5')])
+        main.add_stack_value(res2, dict(stack=7, stack_max=20))
+        self.assertNotIn('stack', res2)
+
+    def test_property_values(self):
+        shield = main.parse('Item Class: Shields\nRarity: Normal\nPolished Targe\n--------\nBlock chance: 25%\nArmour: 71\n--------\nItem Level: 54\n')
+        self.assertIn(('equipment.block', 25), [(e['id'], e['roll']) for e in shield['extras']])
+        bow = main.parse('Item Class: Bows\nRarity: Rare\nX\nDualstring Bow\n--------\nPhysical Damage: 20-40\nCritical Hit Chance: 5.00%\nAttacks per Second: 1.20\n--------\nItem Level: 54\n')
+        got = {e['id']: e['roll'] for e in bow['extras']}
+        self.assertEqual(got['equipment.crit'], 5)
+        self.assertEqual(got['equipment.aps'], 1.2)
+        sceptre = main.parse('Item Class: Sceptres\nRarity: Rare\nX\nShrine Sceptre\n--------\nSpirit: 152 (augmented)\n--------\nItem Level: 72\n')
+        self.assertIn('equipment.spirit', [e['id'] for e in sceptre['extras']])
+        armour = main.parse('Item Class: Body Armours\nRarity: Rare\nX\nRusted Cuirass\n--------\nRunic Ward: 40\nArmour: 71\n--------\nItem Level: 72\n')
+        self.assertIn('equipment.ward', [e['id'] for e in armour['extras']])
+        self.assertFalse(any(e['default'] for e in bow['extras'] if e['id'] in ('equipment.crit', 'equipment.aps')))
+
+    def test_split_shield_classes(self):
+        cases = (
+            ('Shields', 'Polished Targe', 'armour.shield', 'Shield'),
+            ('Tower Shields', 'Tawhoan Tower Shield', 'armour.towershield', 'Tower Shield'),
+            ('Crest Shields', 'Crest Shield', 'armour.crestshield', 'Crest Shield'),
+            ('Targes', 'Polished Targe', 'armour.targe', 'Targe'),
+        )
+        stats = {'explicit': [{'id': 'life', 'text': '# to maximum Life'}]}
+        for cls, base, category, label in cases:
+            with self.subTest(cls=cls), patch('main.load_stats', return_value=stats):
+                item = main.parse(f'Item Class: {cls}\nRarity: Rare\nGale Mark\n{base}\n--------\n'
+                                  'Block chance: 25%\nArmour: 71\nEvasion Rating: 64\nEnergy Shield: 30\n'
+                                  '--------\nItem Level: 80\n--------\n+74 to maximum Life\n')
+                self.assertEqual((item['category'], item['category_label']), (category, label))
+                got = {e['id']: e['roll'] for e in item['extras']}
+                for key, value in (('ar', 71), ('ev', 64), ('es', 30), ('block', 25), ('sockets', 0)):
+                    self.assertEqual(got[main.EQUIP_IDS[key]], value)
+                self.assertEqual(item['potential_sockets'], 1)
+                _, bounds, _, opts = next(main.plans(item, [m['id'] for m in item['mods']], True))
+                with patch('main.request', return_value={'result': []}) as req:
+                    main.trade_rows(item, 'Standard', 'available', bounds, opts)
+                q = req.call_args[0][1]['query']
+                self.assertNotIn('type', q)
+                self.assertEqual(q['filters']['type_filters']['filters']['category'], {'option': category})
+                self.assertIn('ar', q['filters']['equipment_filters']['filters'])
+
+    def test_talismans_and_singular_tablet(self):
+        talisman = main.parse('Item Class: Talismans\nRarity: Normal\nSpiny Talisman\n--------\n'
+                              'Physical Damage: 60-99\nCritical Hit Chance: 15.95%\nAttacks per Second: 1.25\n'
+                              '--------\nItem Level: 81\n')
+        self.assertEqual((talisman['category'], talisman['category_label']), ('weapon.talisman', 'Talisman'))
+        got = {e['id']: e['roll'] for e in talisman['extras']}
+        self.assertAlmostEqual(got['equipment.dps'], 99.3)
+        self.assertEqual(got['equipment.crit'], 15.95)
+        self.assertEqual(got['equipment.aps'], 1.25)
+        for cls in ('Tablet', 'Tablets'):
+            with self.subTest(cls=cls):
+                item = main.parse(f'Item Class: {cls}\nRarity: Normal\nDelirium Precursor Tablet\n--------\nItem Level: 84\n')
+                self.assertEqual((item['category'], item['category_label']), ('map.tablet', 'Tablet'))
+        buckler = main.parse('Item Class: Bucklers\nRarity: Normal\nWooden Buckler\n--------\nBlock chance: 30%\n')
+        self.assertIn('equipment.block', [e['id'] for e in buckler['extras']])
+        focus = main.parse('Item Class: Foci\nRarity: Normal\nWooden Focus\n--------\nEnergy Shield: 30\nBlock chance: 30%\n')
+        self.assertNotIn('equipment.block', [e['id'] for e in focus['extras']])
+
+    def test_price_fix_detection(self):
+        self.assertFalse(main.likely_price_fixed([('exalted', 1)] * 3))
+        self.assertFalse(main.likely_price_fixed([('exalted', 1), ('divine', 2), ('chaos', 3), ('aug', 5)]))
+        self.assertTrue(main.likely_price_fixed([('mirror', 1), ('vaal', 3), ('alch', 2), ('exalted', 1), ('gcp', 4)]))
+        self.assertFalse(main.likely_price_fixed([('regal', 40), ('exalted', 1), ('divine', 1), ('chaos', 2)]))
+
+    def test_seller_grouping(self):
+        def entry(seller, amount, cur='exalted'):
+            return {'listing': {'price': {'amount': amount, 'currency': cur}, 'account': {'name': seller}}, 'item': {}}
+        fetched = {'result': [entry('a', 1), entry('a', 1), entry('b', 1), entry('a', 2)]}
+        search = {'result': ['1', '2', '3', '4'], 'id': 'q', 'total': 4}
+        item = dict(name='Gold Ring', base='Gold Ring', rarity='Normal', mods=[])
+        with patch('main.request', side_effect=[search, fetched]):
+            rows = main.trade_rows(item, 'Standard', 'available', {})['listings']
+        self.assertEqual([(r['amount'], r.get('count', 1)) for r in rows], [('1', 2), ('1', 1), ('2', 1)])
+        self.assertFalse(any('_seller' in r for r in rows))
+
+WAYSTONE = '''Item Class: Waystones
+Rarity: Rare
+Twisted Vector
+Waystone (Tier 14)
+--------
+Monster Level: 78
+Revives Available: 2 (augmented)
+Item Rarity: +52% (augmented)
+Pack Size: +9% (augmented)
+--------
+Item Level: 82
+--------
+{ Prefix Modifier "Tough" (Tier: 1) }
+20(20-25)% more Monster Life
+{ Prefix Modifier "Fleeting" (Tier: 1) }
+Monsters have 10(10-15)% increased Attack, Cast and Movement Speed
+{ Suffix Modifier "of Erosion" (Tier: 1) }
+Players are periodically Cursed with Elemental Weakness — Unscalable Value
+{ Suffix Modifier "of Exposure" (Tier: 1) }
+-12(-15--10)% maximum Player Resistances
+--------
+Can be used in a Map Device, allowing you to enter a Map. Waystones can only be used once.
+'''
+
+
+class WaystoneTests(unittest.TestCase):
+    def test_detect_and_mods(self):
+        self.assertTrue(main.is_waystone(WAYSTONE))
+        self.assertFalse(main.is_waystone('Rarity: Rare\nX\nGold Ring'))
+        self.assertEqual(len(main.waystone_mods(WAYSTONE)), 4)
+
+    def test_danger_matching(self):
+        res = main.waystone_check(WAYSTONE)
+        self.assertEqual([(d['index'], d['id'], d['level']) for d in res['dangers']],
+                         [(1, 'speed', 'warning'), (2, 'ele_weakness', 'warning'), (3, 'max_res', 'warning')])
+        res = main.waystone_check(WAYSTONE, ['speed', 'max_res'])
+        self.assertEqual([d['id'] for d in res['dangers']], ['ele_weakness'])
+
+    def test_locate_mods(self):
+        mods = main.waystone_mods(WAYSTONE)
+        lines = [
+            dict(text='Monster Level: 78', box=[.40, .30, .50, .32]),
+            dict(text='Players are periodically Cursed with Elemental Weakness', box=[.35, .56, .58, .58]),
+            dict(text='-12% maximum Player Resistances', box=[.35, .59, .52, .61]),
+        ]
+        loc = main.locate_mods(mods, lines)
+        self.assertEqual(sorted(loc['boxes']), [2, 3])
+        self.assertIsNotNone(loc['tooltip'])
+        self.assertEqual(main.locate_mods(mods, [])['boxes'], {})
+
+
+class ImplicitHeaderTests(unittest.TestCase):
+    RING = '''Item Class: Rings
+Rarity: Rare
+Doom Circle
+Sapphire Ring
+--------
+Item Level: 70
+--------
+{ Implicit Modifier — Elemental, Cold, Resistance }
++29(20-30)% to Cold Resistance
+--------
+{ Prefix Modifier "Frozen" (Tier: 3) — Elemental, Cold, Resistance }
++26(21-25)% to Cold Resistance
+'''
+
+    def test_implicit_from_header_keeps_explicit(self):
+        item = main.parse(self.RING)
+        got = {(m['id'], m['kind']): m['roll'] for m in item['mods']}
+        self.assertEqual(got.get(('implicit.stat_4220027924', 'implicit')), 29)
+        self.assertEqual(got.get(('explicit.stat_4220027924', 'explicit')), 26)
+        extras = {e['id']: e for e in item.get('extras', [])}
+        self.assertEqual(extras['pseudo.pseudo_total_elemental_resistance']['roll'], 55)
+
+    def test_implicit_header_other_items(self):
+        item = main.parse('Item Class: Body Armours\nRarity: Rare\nX\nOrnate Plate\n--------\nItem Level: 70\n--------\n'
+                          '{ Implicit Modifier }\nRegenerate 1.5(1-2)% of maximum Life per second\n')
+        self.assertEqual([(m['id'], m['kind']) for m in item['mods']],
+                         [('implicit.stat_836936635', 'implicit')])
+
+    def test_suffix_lines_still_win_and_prefix_header_is_explicit(self):
+        item = main.parse('Item Class: Rings\nRarity: Rare\nA\nGold Ring\n--------\n'
+                          '{ Prefix Modifier "Frozen" (Tier: 3) }\n+26% to Cold Resistance\n'
+                          '+29% to Cold Resistance (implicit)\n')
+        self.assertEqual(sorted((m['id'], m['roll']) for m in item['mods']),
+                         [('explicit.stat_4220027924', 26), ('implicit.stat_4220027924', 29)])
+
+
+class Shield400AndWaystoneDispatchTests(unittest.TestCase):
+    def test_http_400_surfaces_api_message(self):
+        import io, json
+        from urllib.error import HTTPError
+        from unittest.mock import patch
+        body = json.dumps({'error': {'code': 2, 'message': 'Unknown item base type'}}).encode()
+        err = HTTPError(main.TRADE + 'search/poe2/Standard', 400, 'Bad Request', {}, io.BytesIO(body))
+        main.cache.clear()
+        with patch.object(main, 'urlopen', side_effect=err):
+            with self.assertRaises(ValueError) as ctx:
+                main.request(main.TRADE + 'search/poe2/Standard', {'query': {}}, ttl=0)
+        self.assertIn('HTTP 400', str(ctx.exception))
+        self.assertIn('Unknown item base type', str(ctx.exception))
+
+    def test_magic_shield_uses_category_not_magic_name_as_base(self):
+        from unittest.mock import patch
+        raw = (
+            'Item Class: Tower Shields\nRarity: Magic\n'
+            'Resilient Tawhoan Tower Shield of the Salamander\n--------\n'
+            'Block chance: 25%\nArmour: 300\n--------\nItem Level: 75\n--------\n'
+            '+30% to Fire Resistance\n'
+        )
+        item = main.parse(raw)
+        sent = {}
+        def fake_request(url, body=None, ttl=300):
+            sent['body'] = body
+            return {'result': [], 'id': 'q1', 'total': 0}
+        with patch.object(main, 'request', side_effect=fake_request):
+            main.trade_rows(item, 'Standard', 'available', {}, {'match_base': True})
+        q = sent['body']['query']
+        self.assertNotIn('type', q)
+        self.assertEqual(q['filters']['type_filters']['filters']['category']['option'], 'armour.towershield')
+
+    def test_exceptional_prefix_stripped_from_base(self):
+        raw = (
+            'Item Class: Tower Shields\nRarity: Normal\n'
+            'Exceptional Tawhoan Tower Shield\n--------\n'
+            'Block chance: 25%\nArmour: 300\n--------\nItem Level: 75\n'
+        )
+        item = main.parse(raw)
+        self.assertEqual(item['base'], 'Tawhoan Tower Shield')
+
+    def test_waystone_curse_without_periodically_and_penetration(self):
+        raw = (
+            'Item Class: Waystones\nRarity: Rare\nBlighted Ruin\nWaystone (Tier 15)\n--------\n'
+            'Waystone Tier: 15\n--------\nItem Level: 79\n--------\n'
+            'Players are Cursed with Temporal Chains\n'
+            'Monster Damage Penetrates 12% Elemental Resistances\n'
+        )
+        chk = main.waystone_check(raw)
+        ids = {d['id'] for d in chk['dangers']}
+        self.assertIn('temporal', ids)
+        self.assertIn('penetration', ids)
+
+    def test_f10_waystone_dispatch_safe_and_dangerous(self):
+        import asyncio
+        import sys
+        import types
+        from unittest.mock import patch
+
+        drawn = []
+        class FakePanel:
+            def draw_marks(self, marks, fallback=None):
+                drawn.append((marks, fallback))
+            def close(self):
+                pass
+
+        fake_dqpanel = types.ModuleType('dqpanel')
+        fake_dqpanel.Panel = FakePanel
+
+        safe_ws = (
+            'Item Class: Waystones\nRarity: Rare\nCalm Path\nWaystone (Tier 14)\n--------\n'
+            'Waystone Tier: 14\n--------\nItem Level: 78\n--------\n'
+            '22% more Monster Life\n'
+        )
+        danger_ws = (
+            'Item Class: Waystones\nRarity: Rare\nBlighted Ruin\nWaystone (Tier 15)\n--------\n'
+            'Waystone Tier: 15\n--------\nItem Level: 79\n--------\n'
+            '-7% maximum Player Resistances\n'
+        )
+
+        class FakeHotkey:
+            def __init__(self, name):
+                self.rune_key = 76
+            def scan(self, trigger_key=None):
+                return current_raw[0]
+            def close(self):
+                pass
+
+        current_raw = [safe_ws]
+
+        async def scenario():
+            plugin = main.Plugin()
+            plugin.serial = 1
+            gen = plugin.begin_busy()
+            with patch.object(main, 'Hotkey', FakeHotkey), patch.dict(sys.modules, {'dqpanel': fake_dqpanel}):
+                ctx = await plugin.rune_context(1, gen)
+                self.assertTrue(ctx['waystone'])
+                ok = await plugin.waystone_marks(1, [], [], gen)
+                self.assertTrue(ok)
+                self.assertEqual(drawn[-1][0], [])
+                self.assertIsNotNone(drawn[-1][1])
+                self.assertTrue(drawn[-1][1].get('safe'))
+                self.assertEqual(drawn[-1][1].get('empty'), 'No dangerous mods')
+
+                current_raw[0] = danger_ws
+                gen = plugin.begin_busy()
+                ctx = await plugin.rune_context(1, gen)
+                self.assertTrue(ctx['waystone'])
+                ocr = [{'text': '-7% maximum Player Resistances', 'box': [0.35, 0.35, 0.55, 0.37]}]
+                ok = await plugin.waystone_marks(1, ocr, [], gen)
+                self.assertTrue(ok)
+                self.assertEqual(len(drawn[-1][0]), 1)
+                self.assertIsNone(drawn[-1][1])
+
+                plugin.hide()
+                gen = plugin.begin_busy()
+                ok = await plugin.waystone_marks(1, [], [], gen)
+                self.assertTrue(ok)
+                self.assertEqual(drawn[-1][0], [])
+                self.assertIsNotNone(drawn[-1][1])
+                self.assertFalse(drawn[-1][1].get('safe', False))
+                self.assertEqual(len(drawn[-1][1]['lines']), 1)
+                plugin.hide()
+
+        asyncio.run(scenario())
+
+    def test_chernobog_all_variants_omit_type_and_normalize_name(self):
+        from unittest.mock import patch
+        variants = [
+            ("Ezomyte", "Item Class: Tower Shields\nRarity: Unique\nChernobog's Pillar\nEzomyte Tower Shield\n--------\nItem Level: 75\n"),
+            ("Blacksteel", "Item Class: Tower Shields\nRarity: Unique\nChernobog's Pillar\nBlacksteel Tower Shield\n--------\nItem Level: 75\n"),
+            ("Curly apostrophe", "Item Class: Tower Shields\nRarity: Unique\nChernobog\u2019s Pillar\nEzomyte Tower Shield\n--------\nItem Level: 75\n"),
+            ("Advanced + Equipped", "Item Class: Tower Shields\nRarity: Unique\nChernobog's Pillar\nBlacksteel Tower Shield\n--------\nQuality: +20% (augmented)\nBlock chance: 26%\nArmour: 571 (augmented)\n--------\n{ Unique Modifier }\n107(100-150)% increased Armour\n{ Unique Modifier }\n+32(30-40)% to Fire Resistance\n--------\nCorrupted\n--------\nEquipped: Weapon Set I\n"),
+        ]
+        for label, raw in variants:
+            item = main.parse(raw)
+            sent = {}
+            def fake_request(url, body=None, ttl=300):
+                if url.endswith('data/items'):
+                    return {'result': [{'id': 'armour', 'entries': [
+                        {'name': "Chernobog's Pillar", 'type': 'Blacksteel Tower Shield', 'flags': {'unique': True}},
+                        {'name': "Chernobog's Pillar", 'type': 'Runemastered Blacksteel Tower Shield', 'flags': {'unique': True}},
+                    ]}]}
+                sent['query'] = body['query']
+                return {'result': [], 'id': 'q', 'total': 20950}
+            with patch.object(main, 'request', side_effect=fake_request):
+                main.trade_rows(item, 'Standard', 'available', {}, {})
+            self.assertEqual(sent['query']['name'], "Chernobog's Pillar", label)
+            self.assertNotIn('type', sent['query'], label)
+
+    def test_chernobog_bad_base_type_400_recovers_by_name(self):
+        from unittest.mock import patch
+        raw = (
+            'Item Class: Tower Shields\nRarity: Unique\n'
+            "Chernobog's Pillar\nEzomyte Tower Shield\n--------\n"
+            'Quality: +20% (augmented)\nBlock chance: 26%\nArmour: 571 (augmented)\n--------\n'
+            'Item Level: 75\n--------\n+32(30-40)% to Fire Resistance\nCorrupted\n'
+        )
+        item = main.parse(raw)
+        calls = []
+        def fake_request(url, body=None, ttl=300):
+            calls.append(body['query'])
+            if body['query'].get('type') == 'Ezomyte Tower Shield':
+                raise ValueError('Search · HTTP 400. Unknown item base type.')
+            return {'result': [], 'id': 'q2', 'total': 20950}
+        with patch.object(main, 'unique_base_for', return_value='Ezomyte Tower Shield'), patch.object(main, 'known_base_types', return_value=set()), patch.object(main, 'known_unique_names', return_value={}), patch.object(main, 'request', side_effect=fake_request):
+            summary = main.trade_rows(item, 'Standard', 'available', {}, {})
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn('type', calls[1])
+        self.assertEqual(calls[1]['name'], "Chernobog's Pillar")
+        self.assertEqual(summary['total'], '20,950')
+        self.assertIn('base type', summary.get('warning', ''))
+
+    def test_curl_fallback_skips_100_continue_and_returns_400_body(self):
+        from unittest.mock import patch
+        from urllib.request import Request
+        raw_http = (
+            b'HTTP/1.1 100 Continue\r\n\r\n'
+            b'HTTP/2 400 \r\ncontent-type: application/json\r\n\r\n'
+            b'{"error":{"code":2,"message":"Unknown item base type"}}'
+        )
+        class FakeProc:
+            returncode = 0
+            stdout = raw_http
+        req = Request('https://www.pathofexile.com/api/trade2/search/poe2/Standard', data=b'{}')
+        with patch.object(main.subprocess, 'run', return_value=FakeProc()):
+            code, payload, headers = main.curl_fallback(req, 'Search', 'err')
+        self.assertEqual(code, 400)
+        self.assertIn(b'Unknown item base type', payload)
+
+    def test_chernobog_resolves_canonical_base_and_local_armour_stat(self):
+        from unittest.mock import patch
+        raw = (
+            'Item Class: Tower Shields\nRarity: Unique\n'
+            "Chernobog's Pillar\nEzomyte Tower Shield\n--------\n"
+            'Quality: +20% (augmented)\nBlock chance: 26%\nArmour: 571 (augmented)\n--------\n'
+            'Item Level: 75\n--------\n'
+            '{ Unique Modifier }\n107(100-150)% increased Armour\n'
+            '{ Unique Modifier }\n+32(30-40)% to Fire Resistance\n'
+            '{ Unique Modifier }\n+27(23-29)% to Chaos Resistance\n'
+            '--------\nCorrupted\n'
+        )
+        item = main.parse(raw)
+        mod_ids = {m['id'] for m in item['mods']}
+        self.assertIn('explicit.stat_1062208444', mod_ids)
+        self.assertNotIn('explicit.stat_2866361420', mod_ids)
+        sent = {}
+        def fake_request(url, body=None, ttl=300):
+            if url.endswith('data/items'):
+                return {'result': [{'id': 'armour', 'entries': [
+                    {'name': "Chernobog's Pillar", 'type': 'Blacksteel Tower Shield', 'flags': {'unique': True}}
+                ]}]}
+            sent['query'] = body['query']
+            return {'result': [], 'id': 'q3', 'total': 20700}
+        with patch.object(main, 'request', side_effect=fake_request):
+            summary = main.trade_rows(item, 'Standard', 'available', {}, {})
+        self.assertEqual(sent['query']['name'], "Chernobog's Pillar")
+        self.assertNotIn('type', sent['query'])
+        self.assertEqual(summary['total'], '20,700')
+        self.assertNotIn('warning', summary)
+
+    def test_instant_waystone_card_draws_before_ocr(self):
+        import sys, types, asyncio
+        drawn = []
+        class FakePanel:
+            def draw_marks(self, marks, fallback=None):
+                drawn.append((marks, fallback))
+            def close(self):
+                pass
+        fake_dq = types.ModuleType('dqpanel')
+        fake_dq.Panel = FakePanel
+        raw = (
+            'Item Class: Waystones\nRarity: Rare\nBlighted Ruin\nWaystone (Tier 15)\n--------\n'
+            'Waystone Tier: 15\n--------\nItem Level: 79\n--------\n'
+            '-7% maximum Player Resistances\n'
+        )
+        async def go():
+            plugin = main.Plugin()
+            gen = plugin.begin_busy()
+            from unittest.mock import patch
+            with patch.dict(sys.modules, {'dqpanel': fake_dq}):
+                ok = plugin.show_waystone_card(raw, gen)
+                self.assertTrue(ok)
+                self.assertEqual(len(drawn), 1)
+                self.assertEqual(drawn[0][0], [])
+                self.assertEqual(len(drawn[0][1]['lines']), 1)
+                plugin.hide()
+        asyncio.run(go())
+
+    def test_parse_sanitizes_bom_crlf_nbsp_and_trailing_spaces(self):
+        raw = (
+            "\ufeffItem Class: Tower Shields \r\n"
+            "Rarity: Unique\u00a0\r\n"
+            "Chernobog\u2019s Pillar \r\n"
+            "Blacksteel Tower Shield\u00a0\r\n"
+            "--------\r\n"
+            "Armour: 420\r\n"
+            "--------\r\n"
+            "Item Level: 80\r\n"
+            "--------\r\n"
+            "107% increased Armour\r\n"
+        )
+        self.assertTrue(main.valid(raw))
+        item = main.parse(raw)
+        self.assertEqual(item['rarity'], 'Unique')
+        self.assertEqual(item['name'], "Chernobog\u2019s Pillar")
+        self.assertEqual(item['base'], 'Blacksteel Tower Shield')
+
+    def test_preflight_drops_unknown_type_before_search(self):
+        sent = []
+        fake_items = {'result': [{'id': 'armour', 'entries': [
+            {'type': 'Blacksteel Tower Shield', 'name': "Chernobog's Pillar", 'flags': {'unique': True}},
+            {'type': 'Expert Tower Shield'},
+        ]}]}
+        def fake_request(url, body=None, ttl=300):
+            if url.endswith('data/items'):
+                return fake_items
+            if 'search/poe2/' in url:
+                sent.append(body)
+                return {'id': 'qid1', 'result': ['id1'], 'total': 1}
+            if 'fetch/' in url:
+                return {'result': [{'listing': {'price': {'currency': 'exalted', 'amount': 5}}}]}
+            return {'result': []}
+        item = dict(name='Corrupted Rare', base='Stale Removed Base Type', rarity='Rare',
+                    category='armour.shield', mods=[], ilvl=80)
+        from unittest.mock import patch
+        main._KNOWN_TYPES_CACHE = [0.0, set()]
+        try:
+            with patch.object(main, 'request', side_effect=fake_request):
+                main.trade_rows(item, 'Conquerors of Wraeclast', 'available', {}, {'match_base': True})
+        finally:
+            main._KNOWN_TYPES_CACHE = [0.0, set()]
+        self.assertEqual(len(sent), 1)
+        q = sent[0]['query']
+        self.assertNotIn('type', q)
+        self.assertEqual(q['filters']['type_filters']['filters']['category']['option'], 'armour.shield')
+
+    def test_last_error_report_captured_and_saved_to_log_dir(self):
+        import json, tempfile, os
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as td:
+            with patch.dict(os.environ, {'DECKY_PLUGIN_LOG_DIR': td}):
+                def boom(url, body=None, ttl=300):
+                    if 'search/poe2/' in url:
+                        main._last_http_diag['query_json'] = json.dumps(body)
+                        main._last_http_diag['http_status'] = 400
+                        main._last_http_diag['api_body'] = '{"error":{"code":2,"message":"Invalid query"}}'
+                        raise ValueError('Search · HTTP 400. Invalid query.')
+                    if url.endswith('data/items'):
+                        return {'result': []}
+                    return {'result': []}
+                raw = (
+                    "Item Class: Tower Shields\nRarity: Unique\nChernobog's Pillar\nBlacksteel Tower Shield\n"
+                    "--------\nItem Level: 80\n--------\n107% increased Armour\n"
+                )
+                main._KNOWN_TYPES_CACHE = [0.0, set()]
+                with patch.object(main, 'request', side_effect=boom), \
+                     patch.object(main, 'leagues', return_value=['Conquerors of Wraeclast']):
+                    res = main.run('auto', raw, 'Conquerors of Wraeclast', [])
+                self.assertIn('error', res)
+                rep = main.last_error_report
+                self.assertEqual(rep['http_status'], 400)
+                self.assertIn('Invalid query', rep['api_body'])
+                self.assertIn("Chernobog's Pillar", rep['item_text'])
+                log_file = os.path.join(td, 'last_error_report.txt')
+                self.assertTrue(os.path.exists(log_file))
+                with open(log_file, encoding='utf-8') as f:
+                    content = f.read()
+                self.assertIn('ExileDeck v', content)
+                self.assertIn('Invalid query', content)
+
+    def test_waystone_marks_uses_geometry_boxes_directly_without_ocr(self):
+        import asyncio, types, sys
+        drawn = []
+        class FakePanel:
+            def draw_marks(self, marks, fallback=None):
+                drawn.append((marks, fallback))
+            def close(self):
+                pass
+        fake_dq = types.ModuleType('dqpanel')
+        fake_dq.Panel = FakePanel
+        raw = (
+            'Item Class: Waystones\nRarity: Rare\nBlighted Ruin\nWaystone (Tier 15)\n--------\n'
+            'Waystone Tier: 15\n--------\nItem Level: 79\n--------\n'
+            '28% increased Monster Life\n'
+            '-11% maximum Player Resistances\n'
+            'Area has patches of Ignited Ground\n'
+        )
+        geo = {
+            'tooltip': [0.3, 0.2, 0.7, 0.7],
+            'boxes': [
+                [0.34, 0.40, 0.66, 0.42],
+                [0.34, 0.44, 0.66, 0.46],
+                [0.34, 0.48, 0.66, 0.50],
+            ],
+        }
+        async def go():
+            plugin = main.Plugin()
+            gen = plugin.begin_busy()
+            plugin.serial = 7
+            plugin.copied = raw
+            from unittest.mock import patch
+            with patch.dict(sys.modules, {'dqpanel': fake_dq}):
+                ok = await plugin.waystone_marks(7, [], [], gen, geo)
+                self.assertTrue(ok)
+                self.assertEqual(len(drawn), 1)
+                marks, fallback = drawn[0]
+                self.assertIsNone(fallback)
+                self.assertEqual(len(marks), 2)
+                self.assertEqual(marks[0]['box'], geo['boxes'][1])
+                self.assertEqual(marks[1]['box'], geo['boxes'][2])
+                plugin.hide()
+        asyncio.run(go())
+
+    def test_parse_skips_cannot_use_notice_in_every_position(self):
+        notice = "You cannot use this item. Its stats will be ignored"
+        variants = [
+            # Notice at very top before Item Class
+            f"{notice}\r\nItem Class: Tower Shields\r\nRarity: Unique\r\nChernobog's Pillar\r\nBlacksteel Tower Shield\r\n--------\r\nItem Level: 80\r\n",
+            # Notice at very top separated by --------
+            f"{notice}\r\n--------\r\nItem Class: Tower Shields\r\nRarity: Unique\r\nChernobog's Pillar\r\nBlacksteel Tower Shield\r\n--------\r\nItem Level: 80\r\n",
+            # Notice between Item Class and Rarity
+            f"Item Class: Tower Shields\r\n{notice}\r\nRarity: Unique\r\nChernobog's Pillar\r\nBlacksteel Tower Shield\r\n--------\r\nItem Level: 80\r\n",
+            # Notice right after Rarity
+            f"Item Class: Tower Shields\r\nRarity: Unique\r\n{notice}\r\nChernobog's Pillar\r\nBlacksteel Tower Shield\r\n--------\r\nItem Level: 80\r\n",
+            # Notice right after Rarity with -------- before item name
+            f"Item Class: Tower Shields\r\nRarity: Unique\r\n{notice}\r\n--------\r\nChernobog's Pillar\r\nBlacksteel Tower Shield\r\n--------\r\nItem Level: 80\r\n",
+            # Notice right after base type
+            f"Item Class: Tower Shields\r\nRarity: Unique\r\nChernobog's Pillar\r\nBlacksteel Tower Shield\r\n{notice}\r\n--------\r\nItem Level: 80\r\n",
+        ]
+        for idx, raw in enumerate(variants):
+            with self.subTest(variant=idx):
+                self.assertTrue(main.valid(raw))
+                item = main.parse(raw)
+                self.assertEqual(item['rarity'], 'Unique')
+                self.assertEqual(item['name'], "Chernobog's Pillar")
+                self.assertEqual(item['base'], 'Blacksteel Tower Shield')
+
+    def test_preflight_validates_fuzzy_and_drops_unknown_unique_name(self):
+        fake_items = {'result': [{'id': 'armour', 'entries': [
+            {'type': 'Blacksteel Tower Shield', 'name': "Chernobog's Pillar", 'flags': {'unique': True}},
+        ]}]}
+        main._KNOWN_TYPES_CACHE = [0.0, set()]
+        main._KNOWN_UNIQUES_CACHE = [0.0, {}]
+        try:
+            with patch.object(main, 'request', return_value=fake_items):
+                # Fuzzy match fixes minor typo/character drift
+                q_fuzzy = {'name': "Chernobogs Pillar"}
+                main._sanitize_query_type(q_fuzzy)
+                self.assertEqual(q_fuzzy['name'], "Chernobog's Pillar")
+                # Completely unknown notice string is dropped instead of causing HTTP 400
+                q_bad = {'name': "You cannot use this item. Its stats will be ignored"}
+                main._sanitize_query_type(q_bad)
+                self.assertNotIn('name', q_bad)
+        finally:
+            main._KNOWN_TYPES_CACHE = [0.0, set()]
+            main._KNOWN_UNIQUES_CACHE = [0.0, {}]
+
+
+class ConfigurableRuneHotkeyTests(unittest.TestCase):
+    def setUp(self):
+        self.saved = (main.active_hotkey, main.active_rune_hotkey)
+        main.active_hotkey, main.active_rune_hotkey = 'F9', 'F10'
+
+    def tearDown(self):
+        main.active_hotkey, main.active_rune_hotkey = self.saved
+
+    def test_default_is_f10(self):
+        self.assertEqual(asyncio.run(main.Plugin().get_hotkeys()), {'price': 'F9', 'rune': 'F10'})
+
+    def test_rune_hotkey_changes_and_takes_effect_on_next_poll(self):
+        p = main.Plugin()
+        self.assertEqual(asyncio.run(p.set_rune_hotkey('F7')), 'F7')
+        self.assertEqual(main.active_rune_hotkey, 'F7')
+        # The key listener re-binds whenever the configured key differs from the bound one.
+        self.assertIn("if self.bound_rune!=active_rune_hotkey:", inspect.getsource(main.Hotkey.sync_key))
+
+    def test_rune_hotkey_cannot_equal_price_hotkey(self):
+        p = main.Plugin()
+        self.assertEqual(asyncio.run(p.set_rune_hotkey('F9')), 'F10')
+        self.assertEqual(main.active_rune_hotkey, 'F10')
+
+    def test_price_hotkey_cannot_equal_rune_hotkey(self):
+        p = main.Plugin()
+        asyncio.run(p.set_rune_hotkey('F11'))
+        self.assertEqual(asyncio.run(p.set_hotkey('F11')), 'F9')
+        self.assertEqual(main.active_hotkey, 'F9')
+
+    def test_invalid_or_off_values_are_ignored(self):
+        p = main.Plugin()
+        for bad in ('Off', 'F5', '', None, 10):
+            self.assertEqual(asyncio.run(p.set_rune_hotkey(bad)), 'F10')
+
+    def test_side_panel_has_rune_hotkey_picker_with_conflict_check(self):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'src', 'index.tsx'), encoding='utf-8') as f:
+            src = f.read()
+        self.assertIn('label="Waystone / rune check hotkey"', src)
+        self.assertIn('localStorage.setItem(runeHotkeyKey,rk)', src)
+        self.assertIn('void setRuneHotkeyBackend(rk)', src)
+        self.assertIn('if(rk===hotkey)', src)
+        self.assertIn('if(hk===runeHotkey)', src)

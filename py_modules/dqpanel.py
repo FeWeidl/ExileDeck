@@ -158,7 +158,9 @@ class Panel:
                 asks_line='Asks:  '+'  ·  '.join(parts_ask)
             x,y,w=24,48,492
             body_rows=len(shown_mods)+(1 if extra_mods else 0)+(1 if shown_mods else 0) if mods else len(info)
-            h=124+len(lines)*44+(24 if asks_line else 0)+23*body_rows+(42 if is_trade else 0)
+            stack=res.get('stack')
+            stack_rows=len(stack['rows'][:3])+1 if stack and stack.get('rows') else 0
+            h=124+len(lines)*44+(24 if asks_line else 0)+24*stack_rows+23*body_rows+(42 if is_trade else 0)
             if y+h>786:
                 y=max(12,786-h)
             box(x,y,w,h,cyan)
@@ -203,6 +205,17 @@ class Panel:
             if asks_line:
                 top+=24
                 fit(start,top+4,asks_line,13,muted,w-35)
+            stack=res.get('stack')
+            if stack and stack.get('rows'):
+                top+=26
+                label(start,top+4,f"STACK VALUE  ·  you have {stack['have']}" + (f"  ·  full stack {stack['full']}" if stack.get('full') else ''),12,muted)
+                for row in stack['rows'][:3]:
+                    top+=24
+                    txt=f"{stack['have']} × → {row['have']}"
+                    if row.get('full'):
+                        txt+=f"      full {stack['full']} × → {row['full']}"
+                    fit(start,top+4,txt,15,white,w-90)
+                    badge(end-8,top,row['code'],11,row.get('icon_path'))
             color(.14,.22,.28,1);rect(start,top+19,w-35,1);fill()
             method=res.get('match','poe.ninja')
             if res.get('attempts',1)>1:
@@ -276,6 +289,92 @@ class Panel:
         bind(self.x,'XMapWindow',I,P,U)(self.d,self.win)
         bind(self.x,'XClearWindow',I,P,U)(self.d,self.win)
         bind(self.x,'XSync',I,P,I)(self.d,0)
+
+    def draw_marks(self,marks,fallback=None):
+        """Waystone danger check: highlight dangerous mod lines in place, or a compact list near the tooltip.
+        marks: [{box:[x0,y0,x1,y1] normalized to the captured frame, level:'deadly'|'warning'}]
+        fallback: {box: tooltip box or None, title, lines:[{text, level}]}
+        """
+        c=self.c
+        def op(name,*types):
+            f=bind(c,'cairo_'+name,None,P,*types)
+            return lambda *args:f(self.ctx,*args)
+        color=op('set_source_rgba',D,D,D,D)
+        rect=op('rectangle',D,D,D,D)
+        fill=op('fill')
+        stroke=op('stroke')
+        width_px=op('set_line_width',D)
+        move=op('move_to',D,D)
+        text=op('show_text',S)
+        font=op('set_font_size',D)
+        op('set_operator',I)(1)
+        color(0,0,0,0);op('paint')()
+        op('set_operator',I)(2)
+        op('select_font_face',S,I,I)(b'sans',0,1)
+        W,H=self.w,self.h
+        red=(1,.23,.23,1)
+        orange=(1,.6,.2,1)
+        def tone(level):
+            return orange if level=='warning' else red
+        for m in marks or []:
+            x0,y0,x1,y1=m['box']
+            x0,y0,x1,y1=x0*W,y0*H,x1*W,y1*H
+            col=tone(m.get('level'))
+            pad=max(3,H*0.005)
+            color(col[0],col[1],col[2],.22)
+            rect(x0-pad,y0-pad,x1-x0+2*pad,y1-y0+2*pad);fill()
+            color(*col);width_px(max(2,H/400))
+            rect(x0-pad,y0-pad,x1-x0+2*pad,y1-y0+2*pad);stroke()
+            # Marker bar just left of the line, like a Runeshape row tag.
+            bw=max(5,H*0.008)
+            rect(max(0,x0-pad-bw-3),y0-pad,bw,y1-y0+2*pad);fill()
+        if fallback:
+            scale=H/800
+            lines=fallback.get('lines') or []
+            title=fallback.get('title') or 'Waystone'
+            fw,fh=330*scale,(34+24*max(1,len(lines)))*scale
+            box=fallback.get('box')
+            if box:
+                bx0,by0,bx1,by1=box[0]*W,box[1]*H,box[2]*W,box[3]*H
+                x=bx1+10*scale if bx1+10*scale+fw<=W else bx0-10*scale-fw
+                if x<0:
+                    x=max(0,min(W-fw,bx0))
+                    by0=by1+8*scale
+                y=by0
+            else:
+                x,y=W*0.5-fw/2,H*0.18
+            y=max(0,min(H-fh,y))
+            deadly=any(l.get('level')!='warning' for l in lines)
+            accent=(.43,.95,.81,1) if fallback.get('safe') else (red if deadly or not lines else orange)
+            color(.02,.06,.1,.94);rect(x,y,fw,fh);fill()
+            color(*accent);rect(x,y,4*scale,fh);fill()
+            color(*accent);font(15*scale);move(x+14*scale,y+23*scale);text(title.encode()[:60])
+            yy=y+34*scale
+            if not lines:
+                color(.94,.97,1,1);font(14*scale);move(x+14*scale,yy+16*scale)
+                text((fallback.get('empty') or 'No dangerous mods').encode())
+            for l in lines:
+                col=tone(l.get('level'))
+                color(*col);rect(x+14*scale,yy+6*scale,9*scale,9*scale);fill()
+                font(14*scale)
+                txt=l.get('text','')
+                while len(txt)>4 and self._measure(c,txt,14*scale)>fw-40*scale:
+                    txt=txt[:-2]
+                if txt!=l.get('text',''):
+                    txt+='…'
+                move(x+30*scale,yy+16*scale);text(txt.encode())
+                yy+=24*scale
+        bind(c,'cairo_surface_flush',None,P)(self.surface)
+        bind(self.x,'XSetWindowBackgroundPixmap',I,P,U,U)(self.d,self.win,self.buf)
+        bind(self.x,'XMapWindow',I,P,U)(self.d,self.win)
+        bind(self.x,'XClearWindow',I,P,U)(self.d,self.win)
+        bind(self.x,'XSync',I,P,I)(self.d,0)
+
+    def _measure(self,c,txt,size):
+        bind(c,'cairo_set_font_size',None,P,D)(self.ctx,size)
+        metrics=(D*6)()
+        bind(c,'cairo_text_extents',None,P,S,P)(self.ctx,txt.encode(),metrics)
+        return metrics[4]
 
     def close(self):
         if self.ctx:

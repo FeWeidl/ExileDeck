@@ -81,9 +81,11 @@ jobs:
               plugin['version'] = version
               Path('plugin.json').write_text(json.dumps(plugin, indent=2, ensure_ascii=False) + '\n')
 
-          # Make the installed beta identifiable in the overlay as well.
+          # Make the installed beta identifiable in the side panel and overlay.
           ui = Path('src/index.tsx')
-          ui.write_text(ui.read_text().replace(f'>v{current} · ', f'>v{version} · '))
+          ui_text = ui.read_text()
+          ui_text = re.sub(r'const APP_VERSION="[^"]+"', f'const APP_VERSION="{version}"', ui_text, count=1)
+          ui.write_text(ui_text)
 
           with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
               f.write(f'tag={tag}\nversion={version}\n')
@@ -107,8 +109,6 @@ jobs:
           server = e['GITHUB_SERVER_URL']
           download = f'{server}/{repo}/releases/download/{tag}/{zipname}'
           page = f'{server}/{repo}/releases/tag/{tag}'
-          beta_repo = 'skonuksal/DE-Test'
-
           def run(*args, input=None):
               return subprocess.check_output(args, input=input, text=True)
 
@@ -151,9 +151,9 @@ jobs:
           marker = '<!-- exiledeck-beta -->'
           body = (
               f'{marker}\n'
-              f'**Beta build:** [{tag}]({page}) · commit [{sha[:7]}]({server}/{repo}/commit/{sha})\n\n'
-              f'**Install via DeckyHub (recommended):** track [`{beta_repo}`]({server}/{beta_repo}) '
-              f'in DeckyHub — new betas sync there as **Latest** within ~15 minutes (installing replaces the stable `ExileDeck` copy on your Deck).\n\n'
+              f'**Beta pre-release:** [{tag}]({page}) · commit [{sha[:7]}]({server}/{repo}/commit/{sha})\n\n'
+              f'**Install via DeckyHub (recommended):** follow [`{repo}`]({server}/{repo}) '
+              f"in DeckyHub on the **prerelease** channel (installing replaces the stable `ExileDeck` copy on your Deck).\n\n"
               f'**Direct ZIP:** {download}'
           )
           comments = [json.loads(line) for line in run(
@@ -168,5 +168,5 @@ jobs:
               api('POST', f'repos/{repo}/issues/{pr}/comments', {'body': body})
 
           with open(e['GITHUB_STEP_SUMMARY'], 'a') as f:
-              f.write(f'[Download {zipname}]({download}) · [Pre-release]({page}) · [DE-Test]({server}/{beta_repo})\n')
+              f.write(f'[Download {zipname}]({download}) · [Pre-release]({page})\n')
           PY

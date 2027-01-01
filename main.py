@@ -28,6 +28,16 @@ INDEX = 'https://poe.ninja/poe2/api/data/index-state'
 _shutting_down = False
 
 
+def _log(level, msg):
+    try:
+        import decky
+        fn = getattr(getattr(decky, 'logger', None), level, None)
+        if fn:
+            fn(msg)
+    except Exception:
+        pass
+
+
 @lru_cache(maxsize=1)
 def tls_context():
     # Frozen Python builds may not locate the system trust store automatically.
@@ -85,7 +95,7 @@ def curl_fallback(req, label, issue):
         env.pop(key, None)
     args = ['/usr/bin/curl', '-q', '--proto', '=https', '--silent', '--max-time', '12',
             '--connect-timeout', '5','--user-agent',AGENT, '-H','Accept: application/json',
-            '-H','Content-Type: application/json','-i']
+            '-H','Content-Type: application/json','-H','Expect:','-i']
     if req.data is not None:
         args.extend(['--data-binary','@-'])
     try:
@@ -96,15 +106,22 @@ def curl_fallback(req, label, issue):
     if proc.returncode:
         raise ValueError(f"{label} · {issue} curl {proc.returncode}.")
     raw_out = proc.stdout
-    sep = b'\r\n\r\n' if b'\r\n\r\n' in raw_out else b'\n\n'
-    head_bytes, found, payload = raw_out.partition(sep)
-    if not found:
-        raise ValueError(f"{label} · No HTTP status.")
-    lines = head_bytes.decode('latin-1', errors='replace').splitlines()
-    m = re.match(r'^HTTP/\S+\s+(\d{3})', lines[0] if lines else '')
-    if not m:
-        raise ValueError(f"{label} · No HTTP status.")
-    code = int(m[1])
+    code = None
+    lines = []
+    payload = raw_out
+    while True:
+        sep = b'\r\n\r\n' if b'\r\n\r\n' in payload else b'\n\n'
+        head_bytes, found, rest = payload.partition(sep)
+        if not found:
+            raise ValueError(f"{label} · No HTTP status.")
+        lines = head_bytes.decode('latin-1', errors='replace').splitlines()
+        m = re.match(r'^HTTP/\S+\s+(\d{3})', lines[0] if lines else '')
+        if not m:
+            raise ValueError(f"{label} · No HTTP status.")
+        code = int(m[1])
+        payload = rest
+        if not (100 <= code < 200):
+            break
     headers = {}
     for line in lines[1:]:
         k, s, v = line.partition(':')
@@ -245,6 +262,75 @@ def pace_search():
     search_times.append(time.monotonic())
 
 
+_PLUGIN_VER = None
+last_error_report = {}
+_last_http_diag = {}
+
+
+def _plugin_version():
+    global _PLUGIN_VER
+    if _PLUGIN_VER is None:
+        try:
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'package.json'), 'r', encoding='utf-8') as f:
+                _PLUGIN_VER = str(json.load(f).get('version') or 'unknown')
+        except Exception:
+            _PLUGIN_VER = 'unknown'
+    return _PLUGIN_VER
+
+
+def _log_dir():
+    d = os.environ.get('DECKY_PLUGIN_LOG_DIR') or _runtime_dir()
+    try:
+        os.makedirs(d, exist_ok=True)
+    except OSError:
+        pass
+    return d
+
+
+def _format_error_report(rep):
+    if not rep:
+        return ''
+    steps = rep.get('recovery_steps') or []
+    lines = [
+        f"ExileDeck v{rep.get('version', 'unknown')} · {rep.get('timestamp', '')}",
+        f"Action: {rep.get('action', '')} · League: {rep.get('league', '')}",
+        f"Error: {rep.get('error', '')}",
+        f"HTTP: {rep.get('http_status') or 'none'}",
+        f"API response: {rep.get('api_body') or '(none)'}",
+        f"Recovery: {'; '.join(steps) if steps else '(none)'}",
+        f"Query JSON: {rep.get('query_json') or '(none)'}",
+        "--- Copied item text (first 40 lines) ---",
+        rep.get('item_text') or '(empty)',
+    ]
+    return '\n'.join(lines)
+
+
+def _record_error_report(action, raw, league, err_msg):
+    global last_error_report
+    item_lines = (raw or '').replace('\r', '').splitlines()[:40]
+    rep = dict(
+        version=_plugin_version(),
+        timestamp=time.strftime('%Y-%m-%d %H:%M:%S'),
+        action=str(action or ''),
+        league=str(league or ''),
+        error=str(err_msg or ''),
+        http_status=_last_http_diag.get('http_status'),
+        api_body=_last_http_diag.get('api_body', ''),
+        query_json=_last_http_diag.get('query_json', ''),
+        recovery_steps=list(_last_http_diag.get('recovery_steps') or []),
+        item_text='\n'.join(item_lines),
+    )
+    log_path = os.path.join(_log_dir(), 'last_error_report.txt')
+    rep['log_path'] = log_path
+    last_error_report = rep
+    try:
+        with open(log_path, 'w', encoding='utf-8') as f:
+            f.write(_format_error_report(rep) + '\n')
+    except OSError:
+        pass
+    return rep
+
+
 def request(url, body=None, ttl=300):
     _load_rate_state()
     label = stage_for(url)
@@ -269,6 +355,9 @@ def request(url, body=None, ttl=300):
             time.sleep(pol_wait)
     if label=="Search":
         pace_search()
+        if body is not None:
+            _last_http_diag['url'] = url
+            _last_http_diag['query_json'] = json.dumps(body, ensure_ascii=False)[:1600]
     req = Request(url, data=json.dumps(body).encode() if body else None,
                   headers={"User-Agent": AGENT, "Content-Type": "application/json",
                            "Accept": "application/json"})
@@ -278,7 +367,11 @@ def request(url, body=None, ttl=300):
             code, payload = response.status, response.read()
             headers = dict(response.headers.items()) if getattr(response, 'headers', None) else {}
     except HTTPError as e:
-        code, payload = e.code, b''
+        code = e.code
+        try:
+            payload = e.read(4096) or b''
+        except Exception:
+            payload = b''
         headers = dict(e.headers.items()) if getattr(e, 'headers', None) else {}
         e.close()
     except (URLError, OSError, HTTPException) as e:
@@ -286,15 +379,34 @@ def request(url, body=None, ttl=300):
     if host == 'Trade':
         update_ggg_limits(label, headers)
     if code == 429:
+        _last_http_diag['http_status'] = 429
+        _last_http_diag['api_body'] = payload.decode('utf-8', 'replace')[:1200] if payload else ''
         retry = next((v for k, v in headers.items() if k.lower() == 'retry-after'), '60')
         delay = max(1,int(retry)) if str(retry).isdigit() else 60
         wait_until[host] = time.monotonic() + delay
         _save_rate_state()
         raise ValueError(f"{label} · HTTP 429. Retry in {delay}s.")
     if code != 200:
+        _last_http_diag['http_status'] = code
+        _last_http_diag['api_body'] = payload.decode('utf-8', 'replace')[:1200] if payload else ''
+        api_msg = ''
+        if payload:
+            try:
+                err_obj = json.loads(payload.decode('utf-8', 'replace'))
+                if isinstance(err_obj, dict):
+                    err_inner = err_obj.get('error')
+                    if isinstance(err_inner, dict) and err_inner.get('message'):
+                        api_msg = str(err_inner['message']).strip()
+                    elif isinstance(err_inner, str) and err_inner.strip():
+                        api_msg = err_inner.strip()
+            except Exception:
+                pass
+        if code == 400:
+            _log('warning', f"ExileDeck HTTP 400 on {label} ({url}): {api_msg or payload[:200]!r} body={json.dumps(body)[:400] if body else ''}")
         hint = {403:'Access denied by service.',401:'Authentication required.',
                 400:'Check league and item filters.',404:'Endpoint or league not found.'}
-        raise ValueError(f"{label} · HTTP {code}. {hint.get(code,'Service unavailable.')}")
+        detail = (api_msg[:120] + '.') if (code == 400 and api_msg) else hint.get(code, 'Service unavailable.')
+        raise ValueError(f"{label} · HTTP {code}. {detail}")
     try:
         data = json.loads(payload)
     except (ValueError,UnicodeError):
@@ -415,6 +527,9 @@ HOTKEYS = {
 }
 active_hotkey = 'F9'
 active_rune_hotkey = 'F10'
+NO_ITEM_COPIED = (
+    'No item copied. If your stash or a shop (Ange) is open, the game sends the copy to its search box. '
+    'Close it and check the item from your inventory.')
 
 
 def _clean_env():
@@ -607,6 +722,9 @@ class Hotkey:
             (x,'XKeysymToKeycode',c.c_ubyte,[p,u]),(x,'XQueryKeymap',i,[p,p]),
             (x,'XGetInputFocus',i,[p,p,p]),(x,'XFetchName',i,[p,u,p]),
             (x,'XFree',i,[p]),(x,'XFlush',i,[p]),
+            (x,'XDefaultScreen',i,[p]),(x,'XDisplayWidth',i,[p,i]),(x,'XDisplayHeight',i,[p,i]),
+            (x,'XDefaultRootWindow',u,[p]),
+            (x,'XQueryPointer',i,[p,u,p,p,p,p,p,p,p]),
             (xt,'XTestFakeKeyEvent',i,[p,c.c_uint,i,u])]:
             f=getattr(lib,fn)
             f.restype, f.argtypes=ret,args
@@ -672,7 +790,24 @@ class Hotkey:
         self.down=held(self.keys[0])
         self.rune_down=held(self.rune_key)
 
-    def scan(self):
+    def pointer_norm(self):
+        c = self.c
+        try:
+            scr = self.x.XDefaultScreen(self.d)
+            w = self.x.XDisplayWidth(self.d, scr) or 1280
+            h = self.x.XDisplayHeight(self.d, scr) or 800
+            root_w, child_w = c.c_ulong(), c.c_ulong()
+            rx, ry, wx, wy = c.c_int(), c.c_int(), c.c_int(), c.c_int()
+            mask = c.c_uint()
+            if self.x.XQueryPointer(self.d, self.x.XDefaultRootWindow(self.d),
+                                    c.byref(root_w), c.byref(child_w),
+                                    c.byref(rx), c.byref(ry), c.byref(wx), c.byref(wy), c.byref(mask)):
+                return (max(0.0, min(1.0, rx.value / float(w))), max(0.0, min(1.0, ry.value / float(h))))
+        except Exception:
+            pass
+        return (0.5, 0.5)
+
+    def scan(self, trigger_key=None, max_wait=60):
         # Wait for an ownership event, without sampling clipboard contents.
         c=self.c
         fixes=c.CDLL("libXfixes.so.3")
@@ -692,7 +827,7 @@ class Hotkey:
             pass
         # Wait briefly for the trigger key to release so it does not collide with Ctrl+Alt+C.
         buf=(c.c_ubyte*32)()
-        trig=self.keys[0]
+        trig=trigger_key if trigger_key is not None else self.keys[0]
         for _ in range(8):
             self.x.XQueryKeymap(self.d,buf)
             if not (buf[trig//8] & (1<<(trig%8))):
@@ -702,19 +837,27 @@ class Hotkey:
             return ''
         fixes.XFixesSelectSelectionInput(*args,1)
         ctrl,alt,ckey=self.keys[1],self.keys[2],self.keys[3]
-        self.xt.XTestFakeKeyEvent(self.d,ctrl,1,0)
-        self.xt.XTestFakeKeyEvent(self.d,alt,1,0)
-        self.x.XFlush(self.d)
-        time.sleep(.018)
-        self.xt.XTestFakeKeyEvent(self.d,ckey,1,0)
-        self.x.XFlush(self.d)
-        time.sleep(.018)
-        self.xt.XTestFakeKeyEvent(self.d,ckey,0,0)
-        self.xt.XTestFakeKeyEvent(self.d,alt,0,0)
-        self.xt.XTestFakeKeyEvent(self.d,ctrl,0,0)
-        self.x.XFlush(self.d)
+        # Ctrl and Alt go down first and are flushed on their own, so the game never
+        # sees a bare 'C'. A bare letter typed while the stash or a shop is open lands
+        # in its search box. C is released before the modifiers for the same reason.
         try:
-            for _ in range(60):
+            self.xt.XTestFakeKeyEvent(self.d,ctrl,1,0)
+            self.xt.XTestFakeKeyEvent(self.d,alt,1,0)
+            self.x.XFlush(self.d)
+            time.sleep(.04)
+            self.xt.XTestFakeKeyEvent(self.d,ckey,1,0)
+            self.x.XFlush(self.d)
+            time.sleep(.03)
+            self.xt.XTestFakeKeyEvent(self.d,ckey,0,0)
+            self.x.XFlush(self.d)
+            time.sleep(.02)
+        finally:
+            self.xt.XTestFakeKeyEvent(self.d,ckey,0,0)
+            self.xt.XTestFakeKeyEvent(self.d,alt,0,0)
+            self.xt.XTestFakeKeyEvent(self.d,ctrl,0,0)
+            self.x.XFlush(self.d)
+        try:
+            for _ in range(max_wait):
                 time.sleep(.015)
                 if self.x.XCheckTypedEvent(self.d,base.value,event):
                     raw=xread(self.name)
@@ -889,7 +1032,10 @@ async def watch(plugin):
                     break
                 continue
             if now>=next_focus_check:
+                was_focused=focused_now
                 focused_now=any(screen.focused() for screen in displays.values())
+                if focused_now and not was_focused:
+                    await decky.emit("poe2_focus")
                 next_focus_check=now+(1.0 if focused_now else 0.5)
             is_open=ui_active(plugin)
             if not focused_now and not is_open:
@@ -930,11 +1076,23 @@ async def watch(plugin):
                         raw=""
                     if not ui_current(plugin, generation):
                         break
-                    await decky.emit("scan",raw,f"No item copied. Press {active_rune_hotkey} for Runeshape.",generation)
+                    await decky.emit("scan",raw,NO_ITEM_COPIED,generation)
                     break
                 if action=='rune':
                     generation=plugin.begin_busy()
-                    await plugin.scan_runeshape(screen.name, generation)
+                    try:
+                        raw=await asyncio.to_thread(screen.scan, screen.rune_key, 16)
+                    except (OSError, AttributeError):
+                        raw=''
+                    if not ui_current(plugin, generation):
+                        break
+                    if raw and is_waystone(raw):
+                        cx, cy = screen.pointer_norm()
+                        ok = await plugin.scan_waystone_ocr(screen.name, raw, generation, cx, cy)
+                        if not ok and ui_current(plugin, generation):
+                            plugin.show_waystone_card(raw, generation)
+                    else:
+                        await plugin.scan_runeshape(screen.name, generation)
                     break
             if await wait_step(0.06):
                 break
@@ -944,8 +1102,35 @@ async def watch(plugin):
         displays.clear()
 
 
+_HEADER_NOISE_RE = re.compile(
+    r'^(?:You cannot use this item\b.*|Unidentified|Corrupted|Mirrored|Split|Sanctified|Desecrated|Foil Unique|Equipped(?::.*)?|Note:.*)$',
+    re.I,
+)
+
+
+def _clean_item_text(raw):
+    if not isinstance(raw, str):
+        return ''
+    return raw.lstrip('\ufeff').replace('\r', '').replace('\u00a0', ' ')
+
+
 def valid(raw):
-    return len(raw) < 16000 and bool(re.match(r'^(Item Class: [^\n]+\n)?Rarity: ',raw))
+    cleaned = _clean_item_text(raw).strip()
+    if not cleaned or len(cleaned) >= 16000:
+        return False
+    # Allow PoE2 warning/notice lines (e.g. "You cannot use this item. Its stats will be ignored")
+    # at the very top or between Item Class and Rarity.
+    top_lines = [l.strip() for l in re.split(r'\n-{5,}\n', cleaned, maxsplit=2)[0].splitlines() if l.strip()]
+    filtered = [l for l in top_lines if not _HEADER_NOISE_RE.match(l)]
+    if filtered and re.match(r'^(?:Item Class: [^\n]+\n)?Rarity: ', '\n'.join(filtered)):
+        return True
+    # Also handle notice line followed by -------- before Item Class / Rarity
+    parts = re.split(r'\n-{5,}\n', cleaned)
+    for sec in parts[:2]:
+        sec_lines = [l.strip() for l in sec.splitlines() if l.strip() and not _HEADER_NOISE_RE.match(l.strip())]
+        if sec_lines and re.match(r'^(?:Item Class: [^\n]+\n)?Rarity: ', '\n'.join(sec_lines)):
+            return True
+    return False
 
 
 def gem_names():
@@ -1208,6 +1393,9 @@ CATEGORIES = {
     'Gloves': ('armour.gloves', 'Gloves'),
     'Helmets': ('armour.helmet', 'Helmet'),
     'Shields': ('armour.shield', 'Shield'),
+    'Tower Shields': ('armour.towershield', 'Tower Shield'),
+    'Crest Shields': ('armour.crestshield', 'Crest Shield'),
+    'Targes': ('armour.targe', 'Targe'),
     'Bucklers': ('armour.buckler', 'Buckler'),
     'Foci': ('armour.focus', 'Focus'),
     'Quivers': ('armour.quiver', 'Quiver'),
@@ -1227,9 +1415,11 @@ CATEGORIES = {
     'Daggers': ('weapon.dagger', 'Dagger'),
     'Flails': ('weapon.flail', 'Flail'),
     'Spears': ('weapon.spear', 'Spear'),
+    'Talismans': ('weapon.talisman', 'Talisman'),
     'Jewels': ('jewel', 'Jewel'),
     'Waystones': ('map.waystone', 'Waystone'),
     'Tablets': ('map.tablet', 'Tablet'),
+    'Tablet': ('map.tablet', 'Tablet'),
     'Charms': ('flask', 'Charm'),
 }
 
@@ -1327,7 +1517,10 @@ def load_stats():
     return by_kind
 
 
-def parse_mods(parts, by_kind):
+ADV_RANGE = re.compile(r'\(([-+]?\d+(?:\.\d+)?)-([-+]?\d+(?:\.\d+)?)\)')
+
+
+def parse_mods(parts, by_kind, item_class=''):
     mods = []
     unmatched = []
     seen_ids = set()
@@ -1347,8 +1540,12 @@ def parse_mods(parts, by_kind):
             if META_LINE.match(line):
                 pending_affix = pending_tier = None
                 continue
+            adv_ranges = [(float(a), float(b)) for a, b in ADV_RANGE.findall(line)]
             tag_m = re.search(r'\s*\((implicit|enchant|rune|fractured|desecrated|crafted)\)\s*$', line)
-            kind = tag_m[1] if tag_m else 'explicit'
+            # Advanced descriptions name the kind in the '{ Implicit Modifier ... }' header;
+            # the line itself often has no '(implicit)' suffix.
+            header_kind = (pending_affix or '').lower()
+            kind = tag_m[1] if tag_m else (header_kind if header_kind in MOD_KINDS else 'explicit')
             if kind == 'crafted':
                 kind = 'explicit'
             clean = re.sub(r'\s*\((?:implicit|enchant|rune|fractured|desecrated|crafted|augmented|unscalable)\)', '', line).strip()
@@ -1364,9 +1561,16 @@ def parse_mods(parts, by_kind):
             }.get(kind, ('explicit',))
             stat_id = None
             matched_kind = kind
+            prefer_local = item_class in ARMOUR_CLASSES or item_class in WEAPON_CLASSES
+            local_pat = pattern + ' (Local)'
             for k in search_order:
-                if pattern in by_kind.get(k, {}):
-                    stat_id = by_kind[k][pattern]
+                bucket = by_kind.get(k, {})
+                if prefer_local and local_pat in bucket:
+                    stat_id = bucket[local_pat]
+                    matched_kind = k
+                    break
+                if pattern in bucket:
+                    stat_id = bucket[pattern]
                     matched_kind = k
                     break
             hashes = pattern.count('#')
@@ -1397,6 +1601,8 @@ def parse_mods(parts, by_kind):
                         if range_m:
                             mod['lo'] = _int_if_whole(float(range_m.group(1)))
                             mod['hi'] = _int_if_whole(float(range_m.group(2)))
+                    if adv_ranges:
+                        mod['adv'] = [[_int_if_whole(a), _int_if_whole(b)] for a, b in adv_ranges]
                     if pending_tier is not None:
                         mod['tier'] = pending_tier
                     if pending_affix:
@@ -1413,15 +1619,16 @@ def parse_mods(parts, by_kind):
 # --- Item properties, pseudo totals and potential crafting (trade filter ids verified
 # against https://www.pathofexile.com/api/trade2/data/filters and /data/stats) ---
 
-ARMOUR_CLASSES = ('Body Armours', 'Boots', 'Gloves', 'Helmets', 'Shields', 'Bucklers', 'Foci')
+SHIELD_CLASSES = ('Shields', 'Tower Shields', 'Crest Shields', 'Targes')
+ARMOUR_CLASSES = ('Body Armours', 'Boots', 'Gloves', 'Helmets') + SHIELD_CLASSES + ('Bucklers', 'Foci')
 WEAPON_CLASSES = ('Bows', 'Crossbows', 'Wands', 'Staves', 'Quarterstaves', 'Sceptres',
                   'One Hand Maces', 'Two Hand Maces', 'One Hand Swords', 'Two Hand Swords',
-                  'One Hand Axes', 'Two Hand Axes', 'Claws', 'Daggers', 'Flails', 'Spears')
+                  'One Hand Axes', 'Two Hand Axes', 'Claws', 'Daggers', 'Flails', 'Spears', 'Talismans')
 # Normal augment sockets an unmodified item of this class can reach (Artificer's Orb).
 MAX_SOCKETS = {
     'Body Armours': 2, 'Bows': 2, 'Crossbows': 2, 'Staves': 2, 'Quarterstaves': 2,
     'Two Hand Maces': 2, 'Two Hand Swords': 2, 'Two Hand Axes': 2,
-    'Helmets': 1, 'Gloves': 1, 'Boots': 1, 'Shields': 1, 'Bucklers': 1, 'Foci': 1,
+    'Helmets': 1, 'Gloves': 1, 'Boots': 1, 'Shields': 1, 'Tower Shields': 1, 'Crest Shields': 1, 'Targes': 1, 'Bucklers': 1, 'Foci': 1,
     'One Hand Maces': 1, 'One Hand Swords': 1, 'One Hand Axes': 1, 'Claws': 1,
     'Daggers': 1, 'Spears': 1, 'Flails': 1, 'Wands': 1, 'Sceptres': 1,
 }
@@ -1447,6 +1654,8 @@ EQUIP_IDS = {
     'ar': 'equipment.ar', 'ev': 'equipment.ev', 'es': 'equipment.es',
     'dps': 'equipment.dps', 'pdps': 'equipment.pdps', 'edps': 'equipment.edps',
     'aps': 'equipment.aps', 'sockets': 'equipment.rune_sockets',
+    'block': 'equipment.block', 'crit': 'equipment.crit', 'spirit': 'equipment.spirit',
+    'ward': 'equipment.ward',
 }
 
 _ELE = ('fire', 'cold', 'lightning')
@@ -1506,8 +1715,9 @@ def _extra(label, ident, roll, kind, sources=(), default=False, **more):
     return row
 
 
-def pseudo_mods(mods):
-    """Pseudo totals built from the item's own modifier lines."""
+def pseudo_mods(mods, allow_single=False):
+    """Pseudo totals built from the item's own modifier lines.
+    allow_single: also offer the total for a single resistance or attribute (rare/magic items)."""
     res = {m['id']: resistance_source(m['label']) for m in mods if m.get('roll')}
     res = {k: v for k, v in res.items() if v}
     attrs = {m['id']: attribute_source(m['label']) for m in mods if m.get('roll')}
@@ -1530,7 +1740,7 @@ def pseudo_mods(mods):
             chaos_total += value
             chaos_sources.append(m['id'])
     distinct_ele = sum(1 for e in _ELE if per_ele[e][1])
-    if ele_sources and (len(ele_sources) >= 2 or distinct_ele >= 2 or
+    if ele_sources and (allow_single or len(ele_sources) >= 2 or distinct_ele >= 2 or
                         any(len(res[s][1]) >= 2 for s in ele_sources)):
         out.append(_extra(f'+{_num(ele_total)}% total Elemental Resistance', PSEUDO_IDS['ele_res'],
                           ele_total, 'pseudo', ele_sources, True, group='res'))
@@ -1539,7 +1749,7 @@ def pseudo_mods(mods):
         if len(sources) >= 2:
             out.append(_extra(f'+{_num(total)}% total to {e.title()} Resistance', PSEUDO_IDS[e + '_res'],
                               total, 'pseudo', sources, False, group='res'))
-    if len(chaos_sources) >= 2:
+    if chaos_sources and (allow_single or len(chaos_sources) >= 2):
         out.append(_extra(f'+{_num(chaos_total)}% total to Chaos Resistance', PSEUDO_IDS['chaos_res'],
                           chaos_total, 'pseudo', chaos_sources, False, group='res'))
     if ele_sources and chaos_sources:
@@ -1547,7 +1757,7 @@ def pseudo_mods(mods):
         out.append(_extra(f'+{_num(total)}% total Resistance', PSEUDO_IDS['total_res'], total, 'pseudo',
                           list(dict.fromkeys(ele_sources + chaos_sources)), False, group='res'))
     attr_sources = [m for m in mods if m['id'] in attrs]
-    if attr_sources and (len(attr_sources) >= 2 or len(attrs[attr_sources[0]['id']][1]) == 3):
+    if attr_sources and (allow_single or len(attr_sources) >= 2 or len(attrs[attr_sources[0]['id']][1]) == 3):
         total = sum(attrs[m['id']][0] * len(attrs[m['id']][1]) for m in attr_sources)
         out.append(_extra(f'+{_num(total)} total to Attributes', PSEUDO_IDS['attributes'], total, 'pseudo',
                           [m['id'] for m in attr_sources], True, group='attr'))
@@ -1598,6 +1808,13 @@ def parse_properties(raw):
         m = re.match(r'^Attacks per Second(?: \([^)]*\))?:\s*(\d+(?:\.\d+)?)', line)
         if m:
             props['aps'] = float(m.group(1))
+        m = re.match(r'^Block chance(?: \([^)]*\))?:\s*(\d+(?:\.\d+)?)%', line)
+        if m:
+            props['block'] = float(m.group(1))
+            continue
+        m = re.match(r'^Critical Hit Chance(?: \([^)]*\))?:\s*(\d+(?:\.\d+)?)%', line)
+        if m:
+            props['crit'] = float(m.group(1))
         for key, name in (('phys', 'Physical Damage'), ('ele', 'Elemental Damage'), ('chaos', 'Chaos Damage')):
             m = re.match(r'^' + name + r'(?: \([^)]*\))?:\s*(.+)$', line)
             if m:
@@ -1652,6 +1869,28 @@ def property_filters(item, raw, item_class):
             v = math.floor(ele * 10) / 10
             out.append(_extra(f'Elemental DPS: {ele:.1f}', EQUIP_IDS['edps'], v, 'property',
                               default=ele / total >= 0.15 and phys > 0, current=v, potential=v, scales=False))
+    # Extra property filters (trade2 equipment filter ids verified against /api/trade2/data/filters).
+    if props.get('block') and item_class in SHIELD_CLASSES + ('Bucklers',):
+        v = _num(props['block'])
+        out.append(_extra(f'Block: {v}%', EQUIP_IDS['block'], v, 'property', default=False,
+                          current=v, potential=v, scales=False))
+    if item_class in WEAPON_CLASSES:
+        if props.get('crit'):
+            v = _num(props['crit'])
+            out.append(_extra(f'Critical Hit Chance: {v}%', EQUIP_IDS['crit'], v, 'property', default=False,
+                              current=v, potential=v, scales=False))
+        if props.get('aps'):
+            v = _num(props['aps'])
+            out.append(_extra(f'Attacks per Second: {v}', EQUIP_IDS['aps'], v, 'property', default=False,
+                              current=v, potential=v, scales=False))
+    if props.get('spirit'):
+        v = props['spirit']
+        out.append(_extra(f'Spirit: {v}', EQUIP_IDS['spirit'], v, 'property', default=False,
+                          current=v, potential=v, scales=False))
+    if props.get('ward'):
+        v = props['ward']
+        out.append(_extra(f'Runic Ward: {v}', EQUIP_IDS['ward'], v, 'property', default=False,
+                          current=v, potential=v, scales=False))
     sockets = props.get('sockets', 0)
     top = max_sockets(item_class, item.get('name', ''), item.get('base', ''))
     potential = max(sockets, top) if modifiable else sockets
@@ -1665,16 +1904,203 @@ def property_filters(item, raw, item_class):
     item['quality_potential'] = bool(q20 and any(p.get('scales') and p['potential'] != p['current'] for p in out))
     return out
 
+def unique_range_min(roll, lo, hi, percent):
+    """Default minimum for a variable unique roll: Min % of the roll's position inside its range."""
+    if roll is None or percent is None or percent <= 0:
+        return None
+    if hi < lo:
+        lo, hi = hi, lo
+    value = lo + (float(roll) - lo) * percent / 100.0
+    value = max(lo, min(float(roll), value)) if roll >= lo else value
+    if float(roll) < 1 or abs(value - round(value)) > 1e-9 and float(roll) != int(roll):
+        return round(value, 2)
+    return int(math.floor(value + 1e-9))
+
+
+def unique_variable_mods(mods):
+    """Keep only unique mods whose advanced description shows a roll range wider than one value."""
+    advanced = any(m.get('adv') for m in mods)
+    if not advanced:
+        for m in mods:
+            m.pop('adv', None)
+        return mods, False
+    kept = []
+    for m in mods:
+        adv = m.pop('adv', None)
+        if not adv or m.get('roll') is None:
+            continue
+        variable = [r for r in adv if r[0] != r[1]]
+        if not variable:
+            continue
+        if is_range_mod(m) and len(adv) >= 2:
+            lo = (adv[0][0] + adv[1][0]) / 2.0
+            hi = (adv[0][1] + adv[1][1]) / 2.0
+            m['range_text'] = (f"{m['lo']} to {m['hi']} ("
+                               f"{fmt_num(min(adv[0]))}–{fmt_num(max(adv[0]))} to {fmt_num(min(adv[1]))}–{fmt_num(max(adv[1]))})")
+        else:
+            lo, hi = adv[0]
+            m['range_text'] = f"{fmt_num(m['roll'])} ({fmt_num(min(lo, hi))}–{fmt_num(max(lo, hi))})"
+        if hi < lo:
+            lo, hi = hi, lo
+        m['roll_lo'] = _int_if_whole(lo)
+        m['roll_hi'] = _int_if_whole(hi)
+        m['variable'] = True
+        m['min'] = unique_range_min(m['roll'], lo, hi, 80)
+        kept.append(m)
+    return kept, True
+
+
+def fmt_num(v):
+    v = float(v)
+    return str(int(v)) if v.is_integer() else f"{v:g}"
+
+
+def _norm_name(text):
+    if not isinstance(text, str):
+        return ''
+    text = re.sub(r'[\u2018\u2019\u02bc\u201b\u2032]', "'", text)
+    text = re.sub(r'[\u201c\u201d]', '"', text)
+    text = re.sub(r'[\u2013\u2014]', '-', text)
+    return re.sub(r'\s+', ' ', text).strip()
+
+
+_KNOWN_TYPES_CACHE = [0.0, set()]
+_KNOWN_UNIQUES_CACHE = [0.0, {}]
+
+
+def _load_known_items():
+    now = time.monotonic()
+    if _KNOWN_TYPES_CACHE[0] > now and _KNOWN_TYPES_CACHE[1]:
+        return _KNOWN_TYPES_CACHE[1], _KNOWN_UNIQUES_CACHE[1]
+    try:
+        data = request(TRADE + 'data/items', ttl=86400)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return set(), {}
+    types = set()
+    uniques = {}
+    for g in data.get('result') or []:
+        if not isinstance(g, dict):
+            continue
+        for e in g.get('entries') or []:
+            if not isinstance(e, dict):
+                continue
+            if isinstance(e.get('type'), str) and e['type']:
+                types.add(e['type'])
+            if isinstance(e.get('name'), str) and e['name'] and (e.get('flags') or {}).get('unique'):
+                uniques[_norm_name(e['name']).casefold()] = e['name']
+    if types:
+        _KNOWN_TYPES_CACHE[0] = now + 86400
+        _KNOWN_TYPES_CACHE[1] = types
+        _KNOWN_UNIQUES_CACHE[0] = now + 86400
+        _KNOWN_UNIQUES_CACHE[1] = uniques
+    return types, uniques
+
+
+def known_base_types():
+    """All valid base type strings from live /api/trade2/data/items (24h cached)."""
+    return _load_known_items()[0]
+
+
+def known_unique_names():
+    """Map of normalized lowercase unique name -> canonical GGG name from live /data/items."""
+    return _load_known_items()[1]
+
+
+def _sanitize_query_type(q, category=None):
+    """Validate q['type'] and q['name'] against live /data/items right before every search."""
+    t = q.get('type')
+    if t:
+        known = known_base_types()
+        if known and t not in known:
+            _last_http_diag.setdefault('recovery_steps', []).append(f"pre-flight dropped unknown type: {t}")
+            _log('warning', f"ExileDeck pre-flight dropped unknown type={t!r} (not in /data/items)")
+            q.pop('type', None)
+            if not q.get('name') and category:
+                tf = q.setdefault('filters', {}).setdefault('type_filters', {}).setdefault('filters', {})
+                tf.setdefault('category', {'option': category})
+    name = q.get('name')
+    if name:
+        u_map = known_unique_names()
+        if u_map:
+            key = _norm_name(name).casefold()
+            if key in u_map:
+                q['name'] = u_map[key]
+            else:
+                import difflib
+                close = difflib.get_close_matches(key, list(u_map.keys()), n=1, cutoff=0.84)
+                if close:
+                    matched = u_map[close[0]]
+                    _last_http_diag.setdefault('recovery_steps', []).append(f"pre-flight fuzzy-matched name: {name} -> {matched}")
+                    _log('warning', f"ExileDeck pre-flight fuzzy-matched unique name {name!r} -> {matched!r}")
+                    q['name'] = matched
+                else:
+                    _last_http_diag.setdefault('recovery_steps', []).append(f"pre-flight dropped unknown name: {name}")
+                    _log('warning', f"ExileDeck pre-flight dropped unknown unique name={name!r} (not in /data/items)")
+                    q.pop('name', None)
+    return q
+
+
+def unique_base_for(name, current_base=''):
+    """Return a trade2 base type ONLY if the unique name exists on >1 distinct non-Runemastered base
+    in /data/items AND current_base matches one of them. Otherwise return None (search by name alone)."""
+    norm = _norm_name(name)
+    if not norm:
+        return None
+    try:
+        data = request(TRADE + 'data/items', ttl=86400)
+    except (ValueError, KeyError, TypeError):
+        return None
+    bases = []
+    for g in data.get('result') or []:
+        for e in g.get('entries') or []:
+            if not isinstance(e, dict):
+                continue
+            if _norm_name(e.get('name', '')) == norm and (e.get('flags') or {}).get('unique') and e.get('type'):
+                if e['type'] not in bases:
+                    bases.append(e['type'])
+    distinct = {re.sub(r'^(?:Runemastered|Runeforged) ', '', b) for b in bases}
+    if len(distinct) > 1:
+        cur = _norm_name(current_base)
+        if cur in bases:
+            return cur
+    return None
+
+
+def unique_candidates(base):
+    """Unique item names that use this base type, from the trade item list."""
+    data = request(TRADE + 'data/items', ttl=86400)
+    names = []
+    for g in data.get('result') or []:
+        for e in g.get('entries') or []:
+            if not isinstance(e, dict) or not e.get('name'):
+                continue
+            if e.get('type') == base and (e.get('flags') or {}).get('unique') and e['name'] not in names:
+                names.append(e['name'])
+    return names
+
+
 def parse(raw):
+    raw = _clean_item_text(raw)
     if not valid(raw):
         raise ValueError(f"No item found. Select an English item and press {active_hotkey}.")
-    parts = re.split(r'\n-{5,}\n', raw.replace('\r', '').strip())
-    header = parts[0].splitlines()
-    rarity = next(line[8:] for line in header if line.startswith('Rarity: '))
-    names = header[header.index('Rarity: ' + rarity) + 1:]
-    item_class = header[0][12:].strip() if header[0].startswith('Item Class: ') else ''
+    parts = re.split(r'\n-{5,}\n', raw.strip())
+    hdr_idx = next(
+        (i for i, sec in enumerate(parts[:2]) if any(l.strip().startswith('Rarity: ') for l in sec.splitlines())),
+        0,
+    )
+    header = [line.strip() for line in parts[hdr_idx].splitlines() if line.strip()]
+    rarity_idx = next(i for i, line in enumerate(header) if line.startswith('Rarity: '))
+    rarity = header[rarity_idx][8:].strip()
+    names = [line.strip() for line in header[rarity_idx + 1:] if line.strip() and not _HEADER_NOISE_RE.match(line.strip())]
+    if not names and hdr_idx + 1 < len(parts):
+        # PoE2 can place "You cannot use this item. Its stats will be ignored" followed by -------- before the name.
+        cand = [l.strip() for l in parts[hdr_idx + 1].splitlines() if l.strip() and not _HEADER_NOISE_RE.match(l.strip())]
+        if 1 <= len(cand) <= 2 and not any(':' in l for l in cand):
+            names = cand
+    ic_line = next((l for l in header if l.startswith('Item Class: ')), '')
+    item_class = ic_line[12:].strip() if ic_line else ''
     if names and (re.fullmatch(r'Uncut (Skill|Support|Spirit) Gem(?: \(Level \d+\))?', names[-1]) or
-                  re.match(r'Item Class: (?:Skill|Support|Spirit|Meta) Gems?$', header[0])):
+                  re.match(r'^(?:Skill|Support|Spirit|Meta) Gems?$', item_class)):
         rarity = 'Gem'
     # Socketables (runes, soul cores, idols) are "Item Class: Augment"; price them like currency.
     socketable = item_class == 'Augment'
@@ -1682,15 +2108,22 @@ def parse(raw):
         rarity = 'Currency'
     if rarity not in ['Rare', 'Magic', 'Unique', 'Normal', 'Currency', 'Gem'] or not names or len(names) > 2:
         raise ValueError("Use gear, a gem or currency.")
-    if 'Unidentified' in raw.splitlines() and rarity == 'Unique':
-        raise ValueError("Identify this unique before checking its price.")
     if any(len(n) > 100 or not n.strip() for n in names):
         raise ValueError("Invalid item name.")
-    if rarity == 'Normal' and names[-1].startswith('Superior '):
-        names[-1] = names[-1][9:]
+    if rarity in ('Normal', 'Magic', 'Rare', 'Unique'):
+        names[-1] = re.sub(r'^(?:Superior|Exceptional) ', '', names[-1])
     item = dict(name=names[0], base=names[-1], rarity=rarity, mods=[])
+    unidentified_unique = rarity == 'Unique' and 'Unidentified' in [l.strip() for l in raw.splitlines()]
+    if unidentified_unique:
+        item['unidentified'] = True
+        item['base'] = names[-1]
+        item['name'] = names[-1]
     if socketable:
         item['socketable'] = True
+    stack_m = re.search(r'(?m)^Stack Size:\s*([\d,]+)\s*/\s*([\d,]+)', raw)
+    if stack_m:
+        item['stack'] = int(stack_m.group(1).replace(',', ''))
+        item['stack_max'] = int(stack_m.group(2).replace(',', ''))
     if item_class in CATEGORIES:
         item['category'], item['category_label'] = CATEGORIES[item_class]
     ilvl_m = re.search(r'(?m)^Item Level:\s*(\d+)', raw)
@@ -1705,10 +2138,12 @@ def parse(raw):
         by_kind = load_stats()
         if not by_kind.get('explicit'):
             raise ValueError('Modifiers · No explicit stats returned.')
-        mods, unmatched = parse_mods(parts, by_kind)
+        mods, unmatched = parse_mods(parts, by_kind, item_class)
         item['mods'] = mods
         if unmatched:
             item['unmatched'] = unmatched
+    elif unidentified_unique:
+        pass
     elif rarity in ('Unique', 'Normal') and len(parts) > 1:
         has_mod_lines = any(
             line.strip() and not line.strip().startswith('{') and not META_LINE.match(line.strip())
@@ -1719,15 +2154,23 @@ def parse(raw):
             try:
                 by_kind = load_stats()
                 if by_kind.get('explicit'):
-                    mods, unmatched = parse_mods(parts, by_kind)
+                    mods, unmatched = parse_mods(parts, by_kind, item_class)
                     item['mods'] = mods
                     if unmatched:
                         item['unmatched'] = unmatched
             except ValueError:
                 pass
+    if rarity == 'Unique' and not unidentified_unique:
+        item['mods'], advanced = unique_variable_mods(item['mods'])
+        if advanced:
+            item['advanced'] = True
+            if item.get('unmatched'):
+                item['unmatched'] = [u for u in item['unmatched'] if ADV_RANGE.search(u)]
+                if not item['unmatched']:
+                    del item['unmatched']
     if rarity in ('Rare', 'Magic', 'Unique', 'Normal') and item_class:
         item['item_class'] = item_class
-        extras = pseudo_mods(item['mods']) + property_filters(item, raw, item_class)
+        extras = ([] if unidentified_unique else pseudo_mods(item['mods'], allow_single=rarity in ('Rare', 'Magic'))) + property_filters(item, raw, item_class)
         if extras:
             item['extras'] = extras
     return item
@@ -1765,8 +2208,16 @@ def _quote_result(ident, value, rates, source):
 
 def trade_name_quote(name, league):
     '''Fallback: lowest online trade listings for an item searched by its base type name.'''
-    q = dict(status={'option':'available'}, type=name, stats=[dict(type='and', filters=[])])
-    result = request(TRADE + 'search/poe2/' + quote(league, safe=''), dict(query=q, sort={'price': 'asc'}), 180)
+    q = _sanitize_query_type(dict(status={'option':'available'}, type=_norm_name(name), stats=[dict(type='and', filters=[])]))
+    if not q.get('type'):
+        return None
+    search_url = TRADE + 'search/poe2/' + quote(league, safe='')
+    try:
+        result = request(search_url, dict(query=q, sort={'price': 'asc'}), 180)
+    except ValueError as err:
+        if 'HTTP 400' not in str(err):
+            raise
+        result, _ = _diagnose_400(search_url, q, err)
     ids = (result.get('result') or [])[:10]
     if not ids:
         return None
@@ -1854,6 +2305,7 @@ def parse_options(selected):
         return dict(
             mod_ids=mod_ids,
             custom_mins=custom_mins,
+            unique=selected.get('unique') if isinstance(selected.get('unique'), str) else None,
             percent=int(percent),
             match_base=selected.get('match_base'),
             use_ilvl=bool(selected.get('use_ilvl', False)),
@@ -1868,6 +2320,7 @@ def parse_options(selected):
     return dict(
         mod_ids=mod_ids,
         custom_mins=None,
+        unique=None,
         percent=80,
         match_base=None,
         use_ilvl=False,
@@ -1932,6 +2385,10 @@ def plans(item, selected, auto):
         if is_rare_or_magic:
             ranked = sorted(item['mods'], key=mod_rank)
             mods = ranked[:2]
+        elif item['rarity'] == 'Unique':
+            variable = [m for m in item['mods'] if m.get('variable')]
+            notable = [m for m in variable if priority(m) < 100]
+            mods = sorted(notable or variable, key=mod_rank)[:3]
         else:
             mods = []
         candidates = []
@@ -1944,6 +2401,9 @@ def plans(item, selected, auto):
         else:
             candidates.append((mods, 80, 'available'))
             candidates.append((mods, 80, 'any'))
+            if item['rarity'] == 'Unique' and mods:
+                candidates.append(([], 0, 'available'))
+                candidates.append(([], 0, 'any'))
     else:
         mods = [m for m in item['mods'] if m['id'] in opts['mod_ids']]
         candidates = [(mods, opts['percent'], opts['status'])]
@@ -1972,6 +2432,8 @@ def plans(item, selected, auto):
         for m in chosen:
             if not auto and opts['custom_mins'] is not None and m['id'] in opts['custom_mins']:
                 bounds[m['id']] = opts['custom_mins'][m['id']]
+            elif m.get('variable'):
+                bounds[m['id']] = unique_range_min(m.get('roll'), m['roll_lo'], m['roll_hi'], percent)
             elif is_range_mod(m):
                 bounds[m['id']] = range_query_min(m['lo'], m['hi'], percent)
             elif percent == 80 and 'min' in m:
@@ -2072,6 +2534,62 @@ def summarize_listed_item(it):
     return out
 
 
+COMMON_PRICE_CURRENCIES = ('chaos', 'exalted', 'divine')
+LOW_PRICE_CURRENCIES = ('aug', 'regal', 'transmute')
+
+
+def likely_price_fixed(priced):
+    """Most listings priced in odd currencies (price-fixing), following Exiled Exchange 2's rule."""
+    if len(priced) < 4:
+        return False
+    common = 0
+    for currency, amount in priced:
+        if currency in COMMON_PRICE_CURRENCIES or (currency in LOW_PRICE_CURRENCIES and amount < 30):
+            common += 1
+    return (len(priced) - common) * 2 > len(priced)
+
+
+def _diagnose_400(search_url, q, orig_err):
+    """On HTTP 400, drop one optional filter group at a time to identify the culprit and recover results."""
+    import copy
+    attempts = []
+    if q.get('name') and q.get('type'):
+        q2 = copy.deepcopy(q); q2.pop('type', None)
+        attempts.append(('base type', q2))
+    eq = (q.get('filters') or {}).get('equipment_filters', {}).get('filters') or {}
+    if eq:
+        q2 = copy.deepcopy(q); q2['filters'].pop('equipment_filters', None)
+        label = f"equipment.{next(iter(eq))}" if len(eq) == 1 else 'equipment_filters'
+        attempts.append((label, q2))
+    stat_filters = ((q.get('stats') or [{}])[0].get('filters')) or []
+    if any(str(f.get('id', '')).startswith('pseudo.') for f in stat_filters):
+        q2 = copy.deepcopy(q)
+        q2['stats'][0]['filters'] = [f for f in stat_filters if not str(f.get('id', '')).startswith('pseudo.')]
+        attempts.append(('pseudo filters', q2))
+    if any(not str(f.get('id', '')).startswith('pseudo.') for f in stat_filters):
+        q2 = copy.deepcopy(q)
+        q2['stats'][0]['filters'] = [f for f in stat_filters if str(f.get('id', '')).startswith('pseudo.')]
+        attempts.append(('stat filters', q2))
+    if (q.get('filters') or {}).get('misc_filters') or ((q.get('filters') or {}).get('type_filters', {}).get('filters') or {}).get('ilvl'):
+        q2 = copy.deepcopy(q)
+        q2['filters'].pop('misc_filters', None)
+        q2['filters'].get('type_filters', {}).get('filters', {}).pop('ilvl', None)
+        attempts.append(('misc/ilvl filters', q2))
+    for culprit, q_try in attempts[:4]:
+        try:
+            res = request(search_url, dict(query=q_try, sort={'price': 'asc'}), 180)
+            note = f"HTTP 400 · dropped rejected filter: {culprit}"
+            _last_http_diag.setdefault('recovery_steps', []).append(f"drop {culprit} -> OK")
+            _log('warning', f"ExileDeck 400 recovered: {note}")
+            return res, note
+        except ValueError as e2:
+            _last_http_diag.setdefault('recovery_steps', []).append(f"drop {culprit} -> {str(e2)[:60]}")
+            if 'HTTP 400' not in str(e2):
+                raise orig_err
+            continue
+    raise orig_err
+
+
 def trade_rows(item, league, status, bounds, opts=None):
     opts = opts or {}
     filters = []
@@ -2086,10 +2604,15 @@ def trade_rows(item, league, status, bounds, opts=None):
             f['value'] = {'min': minimum}
         filters.append(f)
     type_f = {'rarity': {'option': item['rarity'].lower()}}
-    use_base = opts.get('match_base', True) or not item.get('category')
+    # Magic item names include prefix/suffix (not valid trade2 base types); search by category when known.
+    use_base = (opts.get('match_base', True) and item['rarity'] != 'Magic') or not item.get('category')
     q = dict(status={'option': status}, stats=[dict(type='and', filters=filters)])
-    if use_base or item['rarity'] in ('Unique', 'Gem'):
-        q['type'] = item['base']
+    if item['rarity'] == 'Unique':
+        u_type = unique_base_for(item['name'], item['base'])
+        if u_type:
+            q['type'] = u_type
+    elif use_base or item['rarity'] == 'Gem':
+        q['type'] = _norm_name(item['base'])
     else:
         type_f['category'] = {'option': item['category']}
     if opts.get('use_ilvl') and item.get('ilvl'):
@@ -2102,29 +2625,58 @@ def trade_rows(item, league, status, bounds, opts=None):
     if item['rarity'] == 'Gem':
         q['filters'] = gem_filters(item)
     if item['rarity'] == 'Unique':
-        q['name'] = item['name']
-    result = request(TRADE + 'search/poe2/' + quote(league, safe=''), dict(query=q, sort={'price': 'asc'}), 180)
+        q['name'] = _norm_name(item['name'])
+    _sanitize_query_type(q, category=item.get('category'))
+    search_url = TRADE + 'search/poe2/' + quote(league, safe='')
+    retry_note = None
+    try:
+        result = request(search_url, dict(query=q, sort={'price': 'asc'}), 180)
+    except ValueError as err:
+        if 'HTTP 400' not in str(err):
+            raise
+        _log('warning', f"ExileDeck search HTTP 400 full query: {json.dumps(q)[:800]}")
+        result, retry_note = _diagnose_400(search_url, q, err)
     ids = result['result'][:10]
     summary = dict(total=match_total(result), sample=0, quotes=[], rows=[], listings=[])
+    if retry_note:
+        summary['warning'] = retry_note
     if not ids:
         return summary
     url = TRADE + 'fetch/' + ','.join(ids) + '?' + urlencode({'query': result['id'], 'realm': 'poe2'})
     groups = defaultdict(list)
     listings = []
+    priced = []
     for entry in request(url, ttl=180)['result']:
         if not isinstance(entry, dict) or not isinstance(entry.get('listing'), dict):
             continue
         p = entry['listing'].get('price')
         if isinstance(p, dict) and p.get('currency') and isinstance(p.get('amount'), (int, float)) and p['amount'] > 0:
             groups[p['currency']].append(p['amount'])
+            priced.append((p['currency'], p['amount']))
+            account = entry['listing'].get('account')
+            seller = account.get('name') if isinstance(account, dict) else None
+            row = dict(
+                **coin(p['currency']),
+                amount=f"{p['amount']:,.5g}",
+                age=relative_time(entry['listing'].get('indexed', '')),
+            )
+            row.update(summarize_listed_item(entry.get('item')))
+            same = None
+            if seller:
+                same = next((l for l in listings if l.get('_seller') == seller and l.get('_price') == (p['currency'], p['amount'])), None)
+            if same is not None:
+                same['count'] = same.get('count', 1) + 1
+                continue
+            if seller:
+                row['_seller'] = seller
+                row['_price'] = (p['currency'], p['amount'])
             if len(listings) < 10:
-                row = dict(
-                    **coin(p['currency']),
-                    amount=f"{p['amount']:,.5g}",
-                    age=relative_time(entry['listing'].get('indexed', '')),
-                )
-                row.update(summarize_listed_item(entry.get('item')))
                 listings.append(row)
+    for row in listings:
+        row.pop('_seller', None)
+        row.pop('_price', None)
+    if likely_price_fixed(priced):
+        summary['price_fixed'] = True
     summary['sample'] = sum(map(len, groups.values()))
     summary['quotes'] = [quote_line(k, median(v), v) for k, v in sorted(groups.items(), key=lambda x: -len(x[1]))]
     summary['rows'] = [f"{median(v):g} {k}  ·  {min(v):g}–{max(v):g}  (n={len(v)})"
@@ -2141,7 +2693,10 @@ def format_mod_bound(mod, minimum):
             a, b = scaled_range(mod['lo'], mod['hi'], range_scale_for_min(mod['lo'], mod['hi'], minimum))
             return f"{mod['label']} · min {a} to {b} (avg ≥ {minimum})"
         return f"Avg ≥ {minimum} · {mod['label']}"
-    return 'Min ' + re.sub(r'\d+(?:\.\d+)?', str(minimum), mod['label'], count=1)
+    text = 'Min ' + re.sub(r'\d+(?:\.\d+)?', str(minimum), mod['label'], count=1)
+    if mod.get('range_text'):
+        text += ' · roll ' + mod['range_text']
+    return text
 
 
 def format_extra_bound(e, minimum, opts):
@@ -2158,11 +2713,59 @@ def format_extra_bound(e, minimum, opts):
     return text if minimum is None else f"{text} · ≥ {minimum}"
 
 
+def _amount(text):
+    try:
+        return float(str(text).replace(',', ''))
+    except ValueError:
+        return None
+
+
+def add_stack_value(result, item):
+    """Value of the held stack and of a full stack, from per-unit quotes."""
+    have, full = item.get('stack'), item.get('stack_max')
+    if not have or not result.get('quotes'):
+        return
+    if 'per unit' not in str(result.get('source', '')):
+        return
+    rows = []
+    for q in result['quotes']:
+        unit = _amount(q.get('amount'))
+        if unit is None:
+            continue
+        row = dict(q)
+        row['have'] = f"{unit * have:,.4g}"
+        if full:
+            row['full'] = f"{unit * full:,.4g}"
+        rows.append(row)
+    if rows:
+        result['stack'] = dict(have=have, full=full, rows=rows)
+
+
 def price(item, league, selected, auto=False):
     if league not in leagues():
         raise ValueError("Refresh the league list.")
+    if item.get('unidentified'):
+        opts = parse_options(selected)
+        try:
+            candidates = unique_candidates(item['base'])
+        except (ValueError, KeyError, TypeError):
+            candidates = []
+        chosen = opts.get('unique')
+        if chosen and chosen in candidates:
+            item = dict(item, name=chosen)
+        elif len(candidates) == 1:
+            item = dict(item, name=candidates[0])
+        elif not candidates:
+            raise ValueError(f"No unique is listed for {item['base']} on trade.")
+        else:
+            return dict(choose=candidates, item_name=item['base'], source='Unidentified unique',
+                        match='Pick the unique', sample=0, quotes=[], rows=[], listings=[],
+                        bounds={}, details=[f'{len(candidates)} uniques use this base'])
+        item['identified_as'] = item['name']
     if item['rarity'] == 'Currency':
-        return currency(item['name'], league, bool(item.get('socketable')))
+        result = currency(item['name'], league, bool(item.get('socketable')))
+        add_stack_value(result, item)
+        return result
     for attempt, (status, bounds, match, step_opts) in enumerate(plans(item, selected, auto), 1):
         summary = trade_rows(item, league, status, bounds, step_opts)
         scope = item['base'] if (step_opts['match_base'] or not item.get('category')) else f"Any {item.get('category_label', item['base'])}"
@@ -2175,11 +2778,16 @@ def price(item, league, selected, auto=False):
                 if e['id'] in bounds:
                     details.append(format_extra_bound(e, bounds[e['id']], step_opts))
             if item['rarity'] == 'Unique' and not bounds:
-                details.append('All rolls and variants')
+                details.append('Variable rolls' if item.get('advanced') else 'All rolls and variants')
+            if item.get('identified_as'):
+                details.insert(0, 'Unidentified · priced as ' + item['identified_as'])
             if item['rarity'] in ('Rare', 'Magic') and not bounds:
                 details.append('Reference only · modifiers ignored')
+            if summary.get('warning'):
+                details.insert(0, summary['warning'])
             return dict(
                 source="Trade · lowest listings · median",
+                identified_as=item.get('identified_as'),
                 **summary,
                 match=match,
                 details=details,
@@ -2215,6 +2823,8 @@ def price(item, league, selected, auto=False):
 
 
 def run(action, raw, league, selected):
+    if action in ('auto', 'price'):
+        _last_http_diag.clear()
     try:
         if action == 'diagnostics':
             return diagnostics(league)
@@ -2225,11 +2835,20 @@ def run(action, raw, league, selected):
         if action == 'read':
             return dict(item=parse(raw), raw=raw)
         if action in ('auto', 'price'):
-            return price(parse(raw), league, selected, auto=action == 'auto')
+            res = price(parse(raw), league, selected, auto=action == 'auto')
+            if isinstance(res, dict) and res.get('error'):
+                _record_error_report(action, raw, league, res['error'])
+            return res
     except ValueError as e:
-        return dict(error=str(e) if not isinstance(e, json.JSONDecodeError) else 'Invalid market response.')
+        msg = str(e) if not isinstance(e, json.JSONDecodeError) else 'Invalid market response.'
+        if action in ('auto', 'price', 'read'):
+            _record_error_report(action, raw, league, msg)
+        return dict(error=msg)
     except (OSError, KeyError, TypeError, IndexError, AttributeError, ZeroDivisionError, StopIteration) as e:
-        return dict(error=f"{action} · Unexpected data ({type(e).__name__}). Run Test connection.")
+        msg = f"{action} · Unexpected data ({type(e).__name__}). Run Test connection."
+        if action in ('auto', 'price', 'read'):
+            _record_error_report(action, raw, league, msg)
+        return dict(error=msg)
     return dict(error='Unknown action.')
 
 
@@ -2363,6 +2982,71 @@ async def monitor(plugin):
             plugin.last='Cannot read Steam screenshot.'
 
 
+
+WAYSTONE_MARK_SECONDS = 12
+
+
+def clean_mod_line(line):
+    line = ADV_RANGE.sub('', line)
+    return re.sub(r'\s*[—-]\s*Unscalable Value\s*$', '', line).strip()
+
+
+def _ocr_key(text):
+    return _danger_key(str(text or ''))
+
+
+def _similar(a, b):
+    import difflib
+    if not a or not b:
+        return 0.0
+    return difflib.SequenceMatcher(None, a, b).ratio()
+
+
+def locate_mods(mods, lines):
+    """Find each waystone mod among OCR lines ({text, box}). Returns boxes by mod index and the tooltip extent."""
+    ocr = []
+    for l in lines:
+        if not isinstance(l, dict) or not isinstance(l.get('box'), list) or len(l['box']) != 4:
+            continue
+        try:
+            box = [float(v) for v in l['box']]
+        except (TypeError, ValueError):
+            continue
+        ocr.append(dict(key=_ocr_key(l.get('text')), box=box))
+    keys = [_danger_key(m) for m in mods]
+    # Anchor on the tooltip: the OCR line that best matches any mod, then prefer lines in the same column.
+    best = None
+    for i, key in enumerate(keys):
+        for j, o in enumerate(ocr):
+            score = _similar(key, o['key'])
+            if score >= 0.75 and (best is None or score > best[0]):
+                best = (score, j)
+    boxes = {}
+    used = set()
+    anchor_x = None
+    if best is not None:
+        anchor_x = ocr[best[1]]['box'][0]
+    for i, key in enumerate(keys):
+        cand = None
+        for j, o in enumerate(ocr):
+            if j in used:
+                continue
+            score = _similar(key, o['key'])
+            if anchor_x is not None and abs(o['box'][0] - anchor_x) > 0.12:
+                score -= 0.15
+            if score >= 0.72 and (cand is None or score > cand[0]):
+                cand = (score, j)
+        if cand:
+            used.add(cand[1])
+            boxes[i] = ocr[cand[1]]['box']
+    tooltip = None
+    if boxes:
+        xs0 = min(b[0] for b in boxes.values()); ys0 = min(b[1] for b in boxes.values())
+        xs1 = max(b[2] for b in boxes.values()); ys1 = max(b[3] for b in boxes.values())
+        tooltip = [xs0, ys0, xs1, ys1]
+    return dict(boxes=boxes, tooltip=tooltip)
+
+
 class Plugin:
     enabled=False
     serial=0
@@ -2459,12 +3143,61 @@ class Plugin:
         part=await asyncio.to_thread(read_part)
         return base64.b64encode(part).decode('ascii') if part else ''
 
+    async def set_waystone_off(self, disabled):
+        self.waystone_off = [x for x in disabled if isinstance(x, str)] if isinstance(disabled, list) else []
+        return self.waystone_off
+
+    def show_waystone_card(self, raw, generation=None):
+        """Draw the Waystone danger/safe card immediately from copied text (before any OCR)."""
+        touch_activity()
+        self.copied = raw
+        disabled = getattr(self, 'waystone_off', None) or []
+        check = waystone_check(raw, disabled)
+        if not check['dangers']:
+            fallback = dict(box=None, title='Waystone · ' + (check['name'] or 'Safe'),
+                            lines=[], empty='No dangerous mods', safe=True)
+        else:
+            fallback = dict(box=None, title='Waystone danger · ' + (check['name'] or 'Waystone'),
+                            lines=[dict(text=clean_mod_line(d['line']), level=d['level']) for d in check['dangers']])
+        self.hide()
+        try:
+            from dqpanel import Panel
+            self.panel = Panel()
+            self.panel.draw_marks([], fallback)
+            self.timer = asyncio.get_running_loop().call_later(WAYSTONE_MARK_SECONDS, self.hide)
+        except (OSError, RuntimeError, ImportError, AttributeError, ValueError) as e:
+            _log('warning', f"ExileDeck waystone instant overlay failed: {e}")
+            self.hide()
+            self.last = f'Waystone overlay failed: {type(e).__name__}'
+            self.display([], 'Waystone', f'Waystone overlay failed ({type(e).__name__}).', 6)
+            return False
+        n = len(check['dangers'])
+        self.last = f"Waystone check · {n} dangerous mod{'s' if n!=1 else ''}"
+        return True
+
+    async def scan_waystone_ocr(self, display_name, raw, generation, cx=0.5, cy=0.5):
+        """Background frame capture for in-place Waystone highlights; the instant card is already visible."""
+        import decky
+        self.display_name = display_name
+        self.copied = raw
+        data = await asyncio.to_thread(capture_frame, display_name)
+        if not ui_current(self, generation) or not data:
+            self.end_busy(generation)
+            return False
+        self.frame = data
+        self.serial += 1
+        mod_count = len(waystone_mods(raw))
+        await decky.emit('waystone_ocr', self.serial, len(self.frame), generation, cx, cy, mod_count)
+        return True
+
     async def scan_runeshape(self,display_name=None,generation=None):
         import decky
         touch_activity()
         if generation is None:
             generation=self.begin_busy()
         self.hide()
+        self.display_name=display_name
+        self.copied=None
         self.last='Capturing Runeshape screen…'
         data=await asyncio.to_thread(capture_frame,display_name)
         if not ui_current(self, generation):
@@ -2478,6 +3211,79 @@ class Plugin:
         self.serial+=1
         self.last='Reading Runeshape rewards…'
         await decky.emit('screenshot',self.serial,len(self.frame),generation)
+        return True
+
+    async def rune_context(self,serial,generation=None):
+        """F10 found no Runeshape list: copy the hovered item (like F9) and say whether it is a Waystone."""
+        if serial!=self.serial or not ui_current(self, generation):
+            return dict(waystone=False, stale=True)
+        raw=''
+        try:
+            screen=Hotkey(getattr(self,'display_name',None) or os.getenv('DISPLAY',':0'))
+            try:
+                raw=await asyncio.to_thread(screen.scan, screen.rune_key)
+            finally:
+                screen.close()
+        except (OSError, AttributeError) as e:
+            _log('warning', f"ExileDeck rune_context scan failed: {e}")
+            raw=''
+        if serial!=self.serial or not ui_current(self, generation):
+            return dict(waystone=False, stale=True)
+        self.copied=raw
+        if raw and is_waystone(raw):
+            _log('info', f"ExileDeck F10 detected waystone ({len(raw)} chars)")
+            return dict(waystone=True)
+        _log('info', f"ExileDeck F10 not a waystone (copied={len(raw)} chars)")
+        return dict(waystone=False, copied=bool(raw))
+
+    async def waystone_marks(self,serial,lines,disabled=None,generation=None,geo=None):
+        """Locate waystone mod rows (geometry-first, OCR fallback) and mark dangerous ones."""
+        touch_activity()
+        if serial!=self.serial or not ui_current(self, generation):
+            return False
+        raw=getattr(self,'copied',None) or ''
+        if not is_waystone(raw):
+            self.end_busy(generation)
+            return False
+        check=waystone_check(raw, disabled if isinstance(disabled, list) else [])
+        located=None
+        if isinstance(geo, dict) and isinstance(geo.get('boxes'), list) and len(geo['boxes']) == len(check['mods']):
+            located=dict(tooltip=geo.get('tooltip'), boxes={i: b for i, b in enumerate(geo['boxes'])})
+        if located is None:
+            located=locate_mods(check['mods'], lines if isinstance(lines, list) else [])
+        marks=[]
+        missing=False
+        for d in check['dangers']:
+            box=located['boxes'].get(d['index'])
+            if box:
+                marks.append(dict(box=box, level=d['level'], text=clean_mod_line(d['line'])))
+            else:
+                missing=True
+        fallback=None
+        if not check['dangers']:
+            fallback=dict(box=located.get('tooltip'), title='Waystone · '+(check['name'] or 'Safe'),
+                          lines=[], empty='No dangerous mods', safe=True)
+        elif missing or not marks:
+            marks=[]
+            fallback=dict(box=located.get('tooltip'), title='Waystone danger · '+(check['name'] or 'Waystone'),
+                          lines=[dict(text=clean_mod_line(d['line']), level=d['level']) for d in check['dangers']])
+        if self.panel is not None and not marks and not located.get('tooltip'):
+            self.end_busy(generation)
+            return True
+        self.hide()
+        try:
+            from dqpanel import Panel
+            self.panel=Panel()
+            self.panel.draw_marks(marks, fallback)
+            self.timer=asyncio.get_running_loop().call_later(WAYSTONE_MARK_SECONDS, self.hide)
+        except (OSError, RuntimeError, ImportError, AttributeError, ValueError) as e:
+            _log('warning', f"ExileDeck waystone overlay failed: {e}")
+            self.hide()
+            self.last=f'Waystone overlay failed: {type(e).__name__}'
+            self.display([],'Waystone',f'Waystone overlay failed ({type(e).__name__}).',6)
+        n=len(check['dangers'])
+        self.last=f"Waystone check · {n} dangerous mod{'s' if n!=1 else ''}"
+        self.end_busy(generation)
         return True
 
     async def hide_overlay(self):
@@ -2525,8 +3331,8 @@ class Plugin:
             return
         self.history=[]
         if not rows:
-            self.last='No Runeshape rows detected.'
-            self.display([],'Runeshape','No Runeshape reward rows detected on screen.',5)
+            self.last='No Runeshape list or Waystone found.'
+            self.display([],f'{active_rune_hotkey} · Runeshape / Waystone',f'No Runeshape list or Waystone found. Hover a Waystone in inventory (not stash) and press {active_rune_hotkey}.',6)
             self.end_busy(generation)
             return
         async with lock:
@@ -2543,15 +3349,40 @@ class Plugin:
 
     async def set_hotkey(self,key):
         global active_hotkey
-        if isinstance(key,str) and key in HOTKEYS:
+        # The price check and the Waystone / rune check can never share a key.
+        if isinstance(key,str) and key in HOTKEYS and key!=active_rune_hotkey:
             active_hotkey=key
         return active_hotkey
 
     async def set_rune_hotkey(self,key):
         global active_rune_hotkey
-        if isinstance(key,str) and (key in HOTKEYS or key=='Off'):
+        if isinstance(key,str) and key in HOTKEYS and key!=active_hotkey:
             active_rune_hotkey=key
         return active_rune_hotkey
+
+    async def get_hotkeys(self):
+        return dict(price=active_hotkey, rune=active_rune_hotkey)
+
+    async def get_last_error(self):
+        return dict(last_error_report) if last_error_report else {}
+
+    async def copy_last_error(self):
+        text = _format_error_report(last_error_report)
+        if not text:
+            return dict(ok=False, text='', path='')
+        copied = False
+        for cmd in (['xclip', '-selection', 'clipboard'], ['xsel', '--clipboard', '--input']):
+            if shutil.which(cmd[0]):
+                try:
+                    env = dict(os.environ)
+                    if getattr(self, 'display_name', None):
+                        env['DISPLAY'] = self.display_name
+                    subprocess.run(cmd, input=text.encode('utf-8'), env=env, timeout=2, check=False)
+                    copied = True
+                    break
+                except Exception:
+                    pass
+        return dict(ok=True, copied=copied, text=text, path=last_error_report.get('log_path', ''))
 
     async def query(self,action,raw,league,selected):
         touch_activity()
@@ -2591,3 +3422,84 @@ class Plugin:
                 await asyncio.wait_for(asyncio.gather(*tasks,return_exceptions=True),timeout=1.5)
             except asyncio.TimeoutError:
                 pass
+
+
+# --- Waystone danger check (F10 when the hovered item is a Waystone) ---
+# Defaults start from Exiled Exchange 2's map-check defaults (reflect = deadly,
+# maximum player resistances = warning) plus common dangerous PoE 2 waystone mods.
+WAYSTONE_DANGERS = [
+    ('reflect_phys', 'Monsters reflect #% of Physical Damage', 'deadly'),
+    ('reflect_ele', 'Monsters reflect #% of Elemental Damage', 'deadly'),
+    ('max_res', '#% maximum Player Resistances', 'warning'),
+    ('no_damage', "Players and their Minions deal no damage for 3 out of every 10 seconds", 'deadly'),
+    ('ele_weakness', 'Players are periodically Cursed with Elemental Weakness', 'warning'),
+    ('temporal', 'Players are periodically Cursed with Temporal Chains', 'warning'),
+    ('enfeeble', 'Players are periodically Cursed with Enfeeble', 'warning'),
+    ('recovery', 'Players have #% less Recovery Rate of Life and Energy Shield', 'warning'),
+    ('cooldown', 'Players have #% less Cooldown Recovery Rate', 'warning'),
+    ('flasks', 'Players gain #% reduced Flask Charges', 'warning'),
+    ('ignited', 'Area has patches of Ignited Ground', 'warning'),
+    ('extra_chaos', 'Monsters deal #% of Damage as Extra Chaos', 'warning'),
+    ('crit', 'Monsters have #% increased Critical Hit Chance', 'warning'),
+    ('speed', 'Monsters have #% increased Attack, Cast and Movement Speed', 'warning'),
+    ('penetration', 'Monster Damage Penetrates #% Elemental Resistances', 'warning'),
+]
+
+
+def _danger_key(text):
+    text = ADV_RANGE.sub('', text)
+    text = re.sub(r'\s*[-—–]\s*Unscalable Value\s*$', '', text)
+    text = text.replace('—', ' ').replace('–', '-')
+    text = re.sub(r'\((?:augmented|unscalable)\)', '', text)
+    text = re.sub(r'\s*[-—]\s*Unscalable Value\s*$', '', text)
+    text = re.sub(r'[-+]?\d+(?:\.\d+)?', '#', text)
+    text = text.replace('#%', '#%').lower()
+    key = re.sub(r'[^a-z#%]+', ' ', text).strip()
+    return key.replace('periodically cursed', 'cursed')
+
+
+def is_waystone(raw):
+    if not isinstance(raw, str) or not valid(raw):
+        return False
+    lines = raw.replace('\r', '').splitlines()
+    return lines[0].startswith('Item Class: Waystone') or any(
+        re.match(r'^Waystone \(Tier \d+\)', l.strip()) for l in lines[:4])
+
+
+def waystone_mods(raw):
+    """Modifier lines of a copied waystone, in order, without headers and properties."""
+    parts = re.split(r'\n-{5,}\n', raw.replace('\r', '').strip())
+    mods = []
+    for section in parts[1:]:
+        lines = [l.strip() for l in section.splitlines() if l.strip()]
+        if not lines or lines[0].startswith('Can be used in a Map Device'):
+            continue
+        if any(re.match(r'^(Monster Level|Item Level|Revives Available):', l) for l in lines):
+            continue
+        for line in lines:
+            if line.startswith('{') or META_LINE.match(line) or line in ('Corrupted', 'Unidentified', 'Mirrored'):
+                continue
+            mods.append(line)
+    return mods
+
+
+def waystone_check(raw, disabled=()):
+    """Dangerous mods on a waystone. disabled: ids of danger entries the user turned off."""
+    disabled = set(disabled or ())
+    rules = [(key, _danger_key(text), level, text) for key, text, level in WAYSTONE_DANGERS if key not in disabled]
+    found = []
+    mods = waystone_mods(raw)
+    for index, line in enumerate(mods):
+        key = _danger_key(line)
+        for rid, rkey, level, text in rules:
+            if key == rkey or (rkey.replace('#', '') and key.replace('#', '').strip() == rkey.replace('#', '').strip()):
+                found.append(dict(index=index, line=line, id=rid, level=level, rule=text))
+                break
+    name = ''
+    header = re.split(r'\n-{5,}\n', raw.replace('\r', '').strip())[0].splitlines()
+    for l in header:
+        if l.startswith('Rarity: '):
+            rest = header[header.index(l) + 1:]
+            name = rest[0] if rest else ''
+            break
+    return dict(name=name, mods=mods, dangers=found)

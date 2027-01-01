@@ -1,4 +1,7 @@
 import {scan} from "./runes/scan";
+import {findList} from "./runes/rows";
+import {ocrLines,warmOcr} from "./waystone/ocr";
+import {locateByGeometry, GeometryResult} from "./waystone/geometry";
 import {addEventListener, removeEventListener, callable, definePlugin, useQuickAccessVisible} from "@decky/api";
 import {
   PanelSection,
@@ -18,9 +21,9 @@ import {useEffect, useState} from "react";
 import {isRangeMod,rangeQueryMin,rangeScaleForMin,nudgeScale,rangeText,scaledRange} from "./ranges";
 import {FaCoins} from "react-icons/fa";
 
-type Mod={id:string,label:string,roll:number|null,min:number|null,kind?:string,tier?:number,affix?:string,lo?:number,hi?:number};
+type Mod={id:string,label:string,roll:number|null,min:number|null,kind?:string,tier?:number,affix?:string,lo?:number,hi?:number,variable?:boolean,roll_lo?:number,roll_hi?:number,range_text?:string};
 type Extra={id:string,label:string,roll:number|null,min:number|null,kind:"pseudo"|"property",sources?:string[],default?:boolean,group?:string,current?:number,potential?:number,scales?:boolean};
-type Gear={name:string,base:string,rarity:string,category?:string,category_label?:string,ilvl?:number,corrupted?:boolean,mods:Mod[],unmatched?:string[],extras?:Extra[],quality?:number,quality_potential?:boolean,sockets?:number,potential_sockets?:number};
+type Gear={name:string,base:string,rarity:string,category?:string,category_label?:string,ilvl?:number,corrupted?:boolean,mods:Mod[],unmatched?:string[],extras?:Extra[],quality?:number,quality_potential?:boolean,sockets?:number,potential_sockets?:number,unidentified?:boolean,advanced?:boolean,stack?:number,stack_max?:number};
 type ExtraOpts={pseudo:boolean,potential_quality:boolean,potential_sockets:boolean};
 type Coin={code:string,name:string,icon?:string,icon_path?:string};
 type Quote=Coin & {amount:string,low?:string,high?:string,count?:number};
@@ -36,10 +39,12 @@ type Listing=Coin & {
   runes?:string[],
   fractured?:string[],
   explicits?:string[],
+  count?:number,
 };
 type SearchFilters={match_base:boolean,use_ilvl:boolean,corrupted:"any"|"true"|"false",status:"available"|"any",percent:number,pseudo?:boolean,potential_quality?:boolean,potential_sockets?:boolean};
-type SearchPayload=SearchFilters & {mods:string[]|Record<string,number|null>,props?:Record<string,number|null>};
-type Reply={checkedAt?:string,quotes?:Quote[],listings?:Listing[],total?:string|null,sample?:number,details?:string[],gems?:string[],match?:string,scope?:string,filters?:SearchFilters,bounds?:Record<string,number|null>,attempts?:number,automatic?:boolean,warning?:string,error?:string,leagues?:string[],item?:Gear,raw?:string,source?:string,rows?:string[]};
+type SearchPayload=SearchFilters & {mods:string[]|Record<string,number|null>,props?:Record<string,number|null>,unique?:string};
+type StackValue={have:number,full?:number,rows:(Coin&{have:string,full?:string})[]};
+type Reply={checkedAt?:string,choose?:string[],identified_as?:string,price_fixed?:boolean,stack?:StackValue,quotes?:Quote[],listings?:Listing[],total?:string|null,sample?:number,details?:string[],gems?:string[],match?:string,scope?:string,filters?:SearchFilters,bounds?:Record<string,number|null>,attempts?:number,automatic?:boolean,warning?:string,error?:string,leagues?:string[],item?:Gear,raw?:string,source?:string,rows?:string[]};
 
 const query=callable<[string,string,string,string[]|SearchPayload],Reply>("query");
 const setHotkeyBackend=callable<[string],string>("set_hotkey");
@@ -59,6 +64,37 @@ const settings=callable<[boolean|null],History>("settings");
 const chunk=callable<[number,number],string>("chunk");
 const assetChunk=callable<[string,number],string>("asset_chunk");
 const rewards=callable<[number,Awaited<ReturnType<typeof scan>>,string,number|undefined],void>("rewards");
+const runeContext=callable<[number,number|undefined],{waystone:boolean,stale?:boolean}>("rune_context");
+type ErrorReport={version?:string,timestamp?:string,action?:string,league?:string,error?:string,http_status?:number|null,api_body?:string,query_json?:string,recovery_steps?:string[],item_text?:string,log_path?:string};
+const waystoneMarks=callable<[number,unknown[],string[],number|undefined,(GeometryResult|null)?],boolean>("waystone_marks");
+const getLastError=callable<[],ErrorReport>("get_last_error");
+const copyLastError=callable<[],{ok?:boolean,copied?:boolean,text?:string,path?:string}>("copy_last_error");
+const setWaystoneOff=callable<[string[]],string[]>("set_waystone_off");
+const APP_VERSION="1.2.0";
+const dangerKey="ExileDeck.waystoneOff";
+
+// Waystone danger list. Defaults start from Exiled Exchange 2's map-check defaults; all on by default.
+const WAYSTONE_DANGERS:[string,string,"deadly"|"warning"][]=[
+  ["reflect_phys","Monsters reflect #% of Physical Damage","deadly"],
+  ["reflect_ele","Monsters reflect #% of Elemental Damage","deadly"],
+  ["max_res","#% maximum Player Resistances","warning"],
+  ["no_damage","Players and their Minions deal no damage for 3 out of every 10 seconds","deadly"],
+  ["ele_weakness","Players are periodically Cursed with Elemental Weakness","warning"],
+  ["temporal","Players are periodically Cursed with Temporal Chains","warning"],
+  ["enfeeble","Players are periodically Cursed with Enfeeble","warning"],
+  ["recovery","Players have #% less Recovery Rate of Life and Energy Shield","warning"],
+  ["cooldown","Players have #% less Cooldown Recovery Rate","warning"],
+  ["flasks","Players gain #% reduced Flask Charges","warning"],
+  ["ignited","Area has patches of Ignited Ground","warning"],
+  ["extra_chaos","Monsters deal #% of Damage as Extra Chaos","warning"],
+  ["crit","Monsters have #% increased Critical Hit Chance","warning"],
+  ["speed","Monsters have #% increased Attack, Cast and Movement Speed","warning"],
+  ["penetration","Monster Damage Penetrates #% Elemental Resistances","warning"],
+];
+
+function dangerOff():string[]{
+  try{const v=JSON.parse(localStorage.getItem(dangerKey)||"[]");return Array.isArray(v)?v.filter(x=>typeof x==="string"):[]}catch{return []}
+}
 
 const HOTKEY_OPTIONS=[
   {label:"F9 (Recommended)",data:"F9"},
@@ -75,7 +111,6 @@ const RUNE_HOTKEY_OPTIONS=[
   {label:"F7",data:"F7"},
   {label:"F6",data:"F6"},
   {label:"F8",data:"F8"},
-  {label:"Off",data:"Off"},
 ];
 
 let activeFrame=0;
@@ -92,13 +127,36 @@ function getHotkey(){
 
 function getRuneHotkey(){
   const saved=localStorage.getItem(runeHotkeyKey)||"F10";
-  return RUNE_HOTKEY_OPTIONS.some(o=>o.data===saved)?saved:"F10";
+  const key=RUNE_HOTKEY_OPTIONS.some(o=>o.data===saved)?saved:"F10";
+  // Never share a key with the price check: fall back to F10, or F11 if the price check uses F10.
+  if(key===getHotkey())return getHotkey()==="F10"?"F11":"F10";
+  return key;
 }
 
 function calcMin(roll:number|null,percent:number){
   if(roll===null||percent<=0)return null;
   if(roll<1)return Math.round(roll*percent)/100;
   return Math.max(1,Math.floor(roll*percent/100));
+}
+
+function isUniqueRoll(m:Mod){
+  return !!m.variable && typeof m.roll_lo==="number" && typeof m.roll_hi==="number" && m.roll!==null;
+}
+
+/** Default minimum for a variable unique roll: Min % of the roll's position inside its range. */
+function uniqueMin(m:Mod,percent:number):number|null{
+  if(m.roll===null||percent<=0)return null;
+  const lo=Math.min(m.roll_lo!,m.roll_hi!);
+  let v=lo+(m.roll-lo)*percent/100;
+  v=Math.max(lo,Math.min(m.roll,v));
+  if(m.roll<1)return Math.round(v*100)/100;
+  return Math.floor(v+1e-9);
+}
+
+function defaultModMin(m:Mod,percent:number):number|null{
+  if(isRangeMod(m))return rangeQueryMin(m.lo!,m.hi!,percent);
+  if(isUniqueRoll(m))return uniqueMin(m,percent);
+  return calcMin(m.roll,percent);
 }
 
 function stepSize(roll:number){
@@ -156,6 +214,55 @@ async function loadBackendAsset(name:"core.js"|"eng.bin"){
   return out;
 }
 
+async function framePixels(blob:Blob){
+  const image=await createImageBitmap(blob);
+  const canvas=document.createElement("canvas");
+  canvas.width=image.width;canvas.height=image.height;
+  const ctx=canvas.getContext("2d")!;
+  ctx.drawImage(image,0,0);image.close();
+  return ctx.getImageData(0,0,canvas.width,canvas.height);
+}
+
+async function waystoneOcr(serial:number,size:number,generation?:number,cx=0.5,cy=0.5,modCount=0){
+  activeFrame=serial;
+  try{
+    const pieces:Uint8Array[]=[];
+    for(let offset=0;offset<size;){
+      const encoded=await chunk(serial,offset);
+      if(!encoded||serial!==activeFrame)return;
+      const part=Uint8Array.from(atob(encoded),ch=>ch.charCodeAt(0));
+      pieces.push(part);
+      offset+=part.length;
+    }
+    const blob=new Blob(pieces as BlobPart[]);
+    const pixels=await framePixels(blob);
+    // Geometry-first (~1-8ms on 1 core): locate mod rows by horizontal projection without OCR.
+    const geo=modCount>0 ? locateByGeometry(pixels,modCount,[cx,cy]) : null;
+    if(geo){
+      if(serial===activeFrame && await stillCurrent(generation)){
+        await waystoneMarks(serial,[],dangerOff(),generation,geo);
+      }
+      return;
+    }
+    // Silent OCR fallback only when geometry row count does not match.
+    let lines:unknown[]=[];
+    try{
+      lines=await ocrLines(pixels,loadBackendAsset,[cx,cy],1500);
+    }catch{
+      lines=[];
+    }
+    if(serial===activeFrame && await stillCurrent(generation)){
+      await waystoneMarks(serial,lines,dangerOff(),generation,null);
+    }
+  }catch{
+    if(serial===activeFrame && await stillCurrent(generation)){
+      await waystoneMarks(serial,[],dangerOff(),generation,null);
+    }
+  }finally{
+    reportBusy(false,generation);
+  }
+}
+
 async function screenshot(serial:number,size:number,generation?:number){
   activeFrame=serial;
   reportBusy(true,generation);
@@ -168,8 +275,29 @@ async function screenshot(serial:number,size:number,generation?:number){
       pieces.push(part);
       offset+=part.length;
     }
-    const rows=await scan(new Blob(pieces as BlobPart[]),loadBackendAsset);
-    if(serial===activeFrame && await stillCurrent(generation))await rewards(serial,rows,getStored(key,"DeckQuote.league"),generation);
+    const blob=new Blob(pieces as BlobPart[]);
+    const pixels=await framePixels(blob);
+    // F10 is context-aware: the Runeshape reward list wins; otherwise a hovered Waystone gets the danger check.
+    const runeshape=findList(pixels).rows.length>0;
+    if(runeshape){
+      const rows=await scan(blob,loadBackendAsset);
+      if(serial===activeFrame && await stillCurrent(generation))await rewards(serial,rows,getStored(key,"DeckQuote.league"),generation);
+      return;
+    }
+    const ctxInfo=await runeContext(serial,generation);
+    if(serial!==activeFrame || !await stillCurrent(generation))return;
+    if(!ctxInfo.waystone){
+      if(!ctxInfo.stale)await rewards(serial,[],getStored(key,"DeckQuote.league"),generation);
+      return;
+    }
+    let lines:unknown[]=[];
+    try{
+      lines=await ocrLines(pixels,loadBackendAsset);
+    }catch{
+      // Fall back to the compact danger card if local OCR fails or times out.
+      lines=[];
+    }
+    if(serial===activeFrame && await stillCurrent(generation))await waystoneMarks(serial,lines,dangerOff(),generation);
   }catch(e){
     if(serial===activeFrame && await stillCurrent(generation))await show("Runeshape",e instanceof Error?e.message:"Scan failed.",generation);
   }finally{
@@ -241,6 +369,7 @@ function PriceOverlayModal({
   closeModal?:()=>void,
 }){
   const [result,setResult]=useState<Reply>(initialResult);
+  const [pickedUnique,setPickedUnique]=useState<string|undefined>(initialResult.identified_as);
   const [busy,setBusy]=useState(false);
   const [percent,setPercent]=useState<number>(initialResult.filters?.percent && initialResult.filters.percent>0 ? initialResult.filters.percent : 80);
   const [matchBase,setMatchBase]=useState<boolean>(initialResult.filters ? initialResult.filters.match_base : !item.category);
@@ -313,7 +442,7 @@ function PriceOverlayModal({
       const updated:Record<string,number|null>={};
       for(const m of item.mods){
         if(Object.prototype.hasOwnProperty.call(prev,m.id)){
-          updated[m.id]=isRangeMod(m)?rangeQueryMin(m.lo!,m.hi!,nextPct):calcMin(m.roll,nextPct);
+          updated[m.id]=defaultModMin(m,nextPct);
         }
       }
       return updated;
@@ -327,7 +456,7 @@ function PriceOverlayModal({
       if(Object.prototype.hasOwnProperty.call(next,m.id)){
         delete next[m.id];
       }else{
-        next[m.id]=isRangeMod(m)?rangeQueryMin(m.lo!,m.hi!,percent):calcMin(m.roll,percent);
+        next[m.id]=defaultModMin(m,percent);
       }
       return next;
     });
@@ -429,7 +558,7 @@ function PriceOverlayModal({
           if(e.kind!=="pseudo" || !Object.prototype.hasOwnProperty.call(selectedExtras,e.id))continue;
           for(const src of e.sources||[]){
             const m=item.mods.find(x=>x.id===src);
-            if(m && !Object.prototype.hasOwnProperty.call(out,m.id))out[m.id]=isRangeMod(m)?rangeQueryMin(m.lo!,m.hi!,percent):calcMin(m.roll,percent);
+            if(m && !Object.prototype.hasOwnProperty.call(out,m.id))out[m.id]=defaultModMin(m,percent);
           }
         }
         return out;
@@ -457,7 +586,7 @@ function PriceOverlayModal({
         if(isRangeMod(m)){
           scales[m.id]=percent>0?percent:null;
           next[m.id]=rangeQueryMin(m.lo!,m.hi!,percent);
-        }else next[m.id]=calcMin(m.roll,percent);
+        }else next[m.id]=isUniqueRoll(m)?uniqueMin(m,percent):calcMin(m.roll,percent);
       }
       setSelectedMods(next);
       setRangeScales(scales);
@@ -484,6 +613,7 @@ function PriceOverlayModal({
         use_ilvl:useIlvl,
         corrupted,
         status:includeOffline?"any":"available",
+        unique:pickedUnique,
       };
       const quote=await query("price",raw,league,payload);
       quote.checkedAt=new Date().toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit"});
@@ -504,7 +634,9 @@ function PriceOverlayModal({
     if(busy)return;
     setBusy(true);
     try{
-      const quote=await autoPrice(raw,league);
+      const quote=pickedUnique
+        ? await query("auto",raw,league,{mods:[],unique:pickedUnique} as unknown as string[])
+        : await autoPrice(raw,league);
       if(raw===latest && (quote.quotes?.length || quote.sample!==undefined)){
         lastQuote={raw,league,result:quote};
       }
@@ -537,6 +669,33 @@ function PriceOverlayModal({
       setDirty(false);
     }catch{
       setResult({error:"Auto search failed."});
+    }finally{
+      setBusy(false);
+    }
+  }
+
+  async function pickUnique(name:string){
+    if(busy)return;
+    setBusy(true);
+    try{
+      const quote=await query("auto",raw,league,{mods:[],unique:name} as unknown as string[]);
+      quote.checkedAt=new Date().toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit"});
+      setPickedUnique(name);
+      setResult(quote);
+      const b=quote.bounds||{};
+      const next:Record<string,number|null>={};
+      for(const m of item.mods){
+        if(Object.prototype.hasOwnProperty.call(b,m.id))next[m.id]=b[m.id];
+      }
+      setSelectedMods(next);
+      const nx:Record<string,number|null>={};
+      for(const e of extras){
+        if(Object.prototype.hasOwnProperty.call(b,e.id))nx[e.id]=b[e.id];
+      }
+      setSelectedExtras(nx);
+      setDirty(false);
+    }catch{
+      setResult({error:"Trade search failed."});
     }finally{
       setBusy(false);
     }
@@ -595,7 +754,7 @@ function PriceOverlayModal({
       {/* Compact Header */}
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,marginBottom:4}}>
         <div style={{display:"flex",alignItems:"baseline",gap:8,minWidth:0,flexWrap:"wrap"}}>
-          <span style={{fontSize:16,fontWeight:700,color:"#fff"}}>{item.name}</span>
+          <span style={{fontSize:16,fontWeight:700,color:"#fff"}}>{pickedUnique || result.identified_as || item.name}</span>
           <span style={{fontSize:11,color:"#78decc",fontWeight:600}}>
             {item.rarity.toUpperCase()}
             {item.name!==item.base ? ` · ${item.base}` : ""}
@@ -706,6 +865,16 @@ function PriceOverlayModal({
         </DialogButton>}
       </Focusable>}
 
+      {!!result.choose?.length && !pickedUnique && <Focusable flow-children="column" style={{background:"#122431",border:"1px solid #243b49",borderRadius:6,padding:"8px 10px",marginBottom:6}}>
+        <div style={{fontSize:12,color:"#ffd487",fontWeight:600,marginBottom:5}}>
+          Unidentified unique · {result.choose.length} uniques use {item.base}. Pick one to price it (A).
+        </div>
+        <Focusable flow-children="row" style={{display:"flex",flexWrap:"wrap",gap:5}}>
+          {result.choose.map(name=><DialogButton key={name} className="exiledeck-btn exiledeck-chip" disabled={busy}
+            onClick={()=>pickUnique(name)} style={chipStyle(false)}>{name}</DialogButton>)}
+        </Focusable>
+      </Focusable>}
+
       {/* Two-Column Content */}
       <Focusable flow-children="row" style={{display:"flex",gap:10,alignItems:"flex-start"}}>
         {/* Left: Prices, Item Inspector (always visible) & Vertical Selectable Listings */}
@@ -730,7 +899,9 @@ function PriceOverlayModal({
               {result.checkedAt ? " · "+result.checkedAt : ""}
             </div>
           </div>}
-          {result.error && <div style={{color:"#ffd487",fontSize:12,marginBottom:5}}>{result.error}</div>}
+          {result.error && <div style={{color:"#ffd487",fontSize:12,marginBottom:5}}>{result.error}</div>}          {result.price_fixed && <div style={{background:"#3b1d1d",color:"#ff9b8f",padding:"4px 7px",borderRadius:4,fontSize:11,fontWeight:600,marginBottom:5}}>
+            Likely price fixed · most listings use unusual currencies
+          </div>}
           {result.quotes?.map(q=><div key={q.name} style={{padding:"4px 0",borderBottom:"1px solid #294150",fontSize:16}}>
             <Amount coin={q} amount={q.amount} size={22}/>
             {q.count!==undefined && <div style={{fontSize:10.5,color:"#a8c0cf",marginTop:1}}>
@@ -793,6 +964,7 @@ function PriceOverlayModal({
                     <span style={{fontWeight:700}}>{l.amount}</span>
                     <CoinIcon coin={l} size={15}/>
                     {l.age && <span style={{color:"#9ab4c4",fontSize:10.5}}>{l.age}</span>}
+                    {(l.count??1)>1 && <span style={{color:"#ffd487",fontSize:10.5,fontWeight:700}}>×{l.count}</span>}
                   </span>
                   <span style={{fontSize:10.5,color:selected?"#ffce6b":"#9ab4c4",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>
                     {selected ? "▼ Hide" : label}
@@ -876,7 +1048,7 @@ function PriceOverlayModal({
                 <span style={{color:isOn?"#64d5bd":"#5a7282",fontWeight:700,marginRight:5}}>{isOn?"☑":"☐"}</span>
                 {covered && <span style={{color:"#6d8291",marginRight:4}}>[in pseudo]</span>}
                 {modPrefix(m) && <span style={{color:isOn?"#ffd487":"#6d8291",marginRight:4}}>{modPrefix(m)}</span>}
-                <span>{m.label}</span>
+                <span>{m.label}</span>{m.range_text && <span style={{color:isOn?"#9fd8ff":"#5f7a8c",marginLeft:5}}>({m.range_text.slice(m.range_text.indexOf(" (")+2)}</span>}
               </DialogButton>
               {isOn && m.roll!==null && <>
                 <DialogButton
@@ -986,6 +1158,15 @@ function QuoteView({result,item,dirty}:{result:Reply,item?:Gear,dirty?:boolean})
     </div>}
     {sample===undefined && result.checkedAt && <div style={{fontSize:12,color:"#b0c7d5"}}>Checked at {result.checkedAt}</div>}
     {result.error && <div style={{color:"#ffd487",marginTop:4}}>{result.error}</div>}
+    {result.price_fixed && <div style={{color:"#ff9b8f",marginTop:4,fontWeight:600}}>Likely price fixed · most listings use unusual currencies</div>}
+    {!!result.choose?.length && <div style={{color:"#ffd487",marginTop:4}}>Unidentified unique · open the overlay to pick which unique this is: {result.choose.join(", ")}</div>}
+    {result.stack && !!result.stack.rows.length && <div style={{marginTop:6,fontSize:12,color:"#c7d9e3"}}>
+      <div style={{fontSize:11,letterSpacing:.5,color:"#8fa9ba"}}>STACK VALUE · you have {result.stack.have}{result.stack.full?` · full stack ${result.stack.full}`:""}</div>
+      {result.stack.rows.map(r=><div key={r.name} style={{display:"flex",alignItems:"center",gap:6,marginTop:2}}>
+        <span>{result.stack!.have} × → {r.have}</span><CoinIcon coin={r} size={16}/>
+        {r.full && <span style={{color:"#9bb4c4"}}>· full {result.stack!.full} × → {r.full}</span>}
+      </div>)}
+    </div>}
     {!!quotes?.length && <div style={{fontSize:12,color:"#b0c7d5"}}>{result.source}</div>}
     {quotes?.map(q=><div key={q.name} style={{padding:"7px 0",borderBottom:"1px solid #34505f",fontSize:19}}>
       <Amount coin={q} amount={q.amount} size={26}/>
@@ -1078,6 +1259,26 @@ function GemLookup({league}:{league:string}){
   </>
 }
 
+function WaystoneDangerSettings({hotkey}:{hotkey:string}){
+  const [off,setOff]=useState<string[]>(dangerOff);
+  const [open,setOpen]=useState(false);
+  return <>
+    <Row><ButtonItem layout="below" onClick={()=>setOpen(!open)}>
+      {open?"Hide":"Edit"} Waystone danger mods ({WAYSTONE_DANGERS.length-off.filter(id=>WAYSTONE_DANGERS.some(d=>d[0]===id)).length}/{WAYSTONE_DANGERS.length} on)
+    </ButtonItem></Row>
+    {open && <Row><div style={{fontSize:12,color:"#b0c7d5"}}>Used by {hotkey} on a hovered Waystone. Red = deadly, orange = warning.</div></Row>}
+    {open && WAYSTONE_DANGERS.map(([id,text,level])=><Row key={id}><ToggleField
+      label={text}
+      description={level==="deadly"?"Deadly · red":"Warning · orange"}
+      checked={!off.includes(id)}
+      onChange={v=>{
+        const next=v?off.filter(x=>x!==id):[...off.filter(x=>x!==id),id];
+        setOff(next);
+        localStorage.setItem(dangerKey,JSON.stringify(next));void setWaystoneOff(next);
+      }}/></Row>)}
+  </>;
+}
+
 const cardStyle={background:"#122431",borderLeft:"3px solid #64d5bd",padding:"12px",borderRadius:5,fontSize:14,lineHeight:1.5,overflowWrap:"anywhere" as const};
 
 const PERCENT_OPTIONS=[
@@ -1098,6 +1299,8 @@ const CORRUPTED_OPTIONS:[string,"any"|"true"|"false"][]=[
 function Panel(){
   const [lookup,setLookup]=useState(false);
   const [hotkey,setHotkey]=useState<string>(getHotkey);
+  const [runeHotkey,setRuneHotkey]=useState<string>(getRuneHotkey);
+  const [hotkeyNote,setHotkeyNote]=useState("");
   const visible=useQuickAccessVisible();
   const [status,setStatus]=useState<History>();
   async function refresh(enabled:boolean|null){
@@ -1119,6 +1322,16 @@ function Panel(){
   const [busy,setBusy]=useState("");
   const [warning,setWarning]=useState("");
   const [report,setReport]=useState<Reply>();
+  const [lastErr,setLastErr]=useState<ErrorReport|null>(null);
+  const [errOpen,setErrOpen]=useState(false);
+  const [errCopied,setErrCopied]=useState("");
+  async function refreshLastErr(){
+    try{
+      const r=await getLastError();
+      setLastErr(r && r.error ? r : null);
+    }catch{}
+  }
+  useEffect(()=>{if(visible)void refreshLastErr();},[visible,result.error,data.error]);
   const item=data.item;
   const isGear=!!item && item.rarity!=="Currency" && item.rarity!=="Gem";
 
@@ -1216,11 +1429,38 @@ function Panel(){
       selectedOption={hotkey}
       rgOptions={HOTKEY_OPTIONS}
       onChange={({data:hk})=>{
+        if(hk===runeHotkey){
+          setHotkeyNote(`${hk} is already the Waystone / rune check hotkey. Pick another key.`);
+          return;
+        }
+        setHotkeyNote("");
         setHotkey(hk);
         localStorage.setItem(hotkeyKey,hk);
         void setHotkeyBackend(hk);
       }}
     /></Row>
+    <Row><DropdownItem
+      label="Waystone / rune check hotkey"
+      layout="below"
+      disabled={!!busy}
+      selectedOption={runeHotkey}
+      rgOptions={RUNE_HOTKEY_OPTIONS}
+      onChange={({data:rk})=>{
+        if(rk===hotkey){
+          setHotkeyNote(`${rk} is already the price-check hotkey. Pick another key.`);
+          return;
+        }
+        setHotkeyNote("");
+        setRuneHotkey(rk);
+        localStorage.setItem(runeHotkeyKey,rk);
+        void setRuneHotkeyBackend(rk);
+      }}
+    /></Row>
+    {hotkeyNote && <Row><div style={{fontSize:12,color:"#ffd487"}}>{hotkeyNote}</div></Row>}
+    <Row><div style={{fontSize:12,lineHeight:1.5,color:"#b0c7d5"}}>
+      {hotkey}: price check. {runeHotkey}: Expedition Runeshape values, or the Waystone danger check when you hover a Waystone (dangerous mods are marked red/orange on the tooltip).
+    </div></Row>
+    <WaystoneDangerSettings hotkey={runeHotkey}/>
     {status?.last && <Row><div style={{fontSize:13,lineHeight:1.6}}>
       <div>{status.last}</div>
       {status.history.map((r,i)=><div key={i} style={{color:r.best?"#ffd487":"#78decc"}}>{r.stack}× {r.name} · {r.coin?<Amount coin={r.coin} amount={r.price.split(" ")[0]} size={18}/>:r.price}</div>)}
@@ -1322,21 +1562,50 @@ function Panel(){
       {report.error||report.source}
       {report.rows?.map((line,i)=><div key={i} style={{color:line.endsWith("· OK")?"#78decc":"#ffd487"}}>{line}</div>)}
     </div></Row>}
-    <Row><div style={{fontSize:12,opacity:.8}}>v1.0.1 · Asking prices only. Trade estimates use up to 10 low listings. Check the league and filters before selling.</div></Row>
+    <Row><ButtonItem layout="below" onClick={()=>{const next=!errOpen;setErrOpen(next);if(next)void refreshLastErr();}}>
+      {errOpen?"Hide last error details":(lastErr?.error?"Last error details (1)":"Last error details")}
+    </ButtonItem></Row>
+    {errOpen && (lastErr?.error ? <>
+      <Row><ButtonItem layout="below" onClick={async()=>{
+        try{
+          const r=await copyLastError();
+          if(r.text && navigator.clipboard?.writeText){
+            try{await navigator.clipboard.writeText(r.text);}catch{}
+          }
+          setErrCopied(r.ok?"Copied report to clipboard":"No report to copy");
+          setTimeout(()=>setErrCopied(""),2500);
+        }catch{setErrCopied("Copy failed");}
+      }}>{errCopied || "Copy report"}</ButtonItem></Row>
+      <Row><div style={{fontSize:11,lineHeight:1.45,fontFamily:"monospace",background:"#131c24",border:"1px solid #2b4254",borderRadius:4,padding:"8px 10px",overflowWrap:"anywhere",whiteSpace:"pre-wrap",color:"#dce9f2"}}>
+        <div style={{color:"#78decc",fontWeight:700}}>ExileDeck v{lastErr.version||APP_VERSION} · {lastErr.timestamp||""}</div>
+        <div style={{color:"#ffd487",fontWeight:700,marginTop:3}}>Error: {lastErr.error}</div>
+        <div style={{marginTop:3}}><b>HTTP:</b> {lastErr.http_status ?? "none"} · <b>League:</b> {lastErr.league||"-"}</div>
+        {!!lastErr.api_body && <div style={{marginTop:4}}><b style={{color:"#ff9b8f"}}>API body:</b><br/>{lastErr.api_body}</div>}
+        <div style={{marginTop:4}}><b style={{color:"#78decc"}}>Recovery:</b> {lastErr.recovery_steps?.length ? lastErr.recovery_steps.join(" ; ") : "none"}</div>
+        {!!lastErr.query_json && <div style={{marginTop:4}}><b style={{color:"#78decc"}}>Query JSON:</b><br/>{lastErr.query_json}</div>}
+        {!!lastErr.item_text && <div style={{marginTop:4}}><b style={{color:"#78decc"}}>Copied item (first 40 lines):</b><br/>{lastErr.item_text}</div>}
+        {!!lastErr.log_path && <div style={{marginTop:4,opacity:.75}}>Saved: {lastErr.log_path}</div>}
+      </div></Row>
+    </> : <Row><div style={{fontSize:12,color:"#9bb4c4"}}>No failed price check recorded this session.</div></Row>)}
+    <Row><div style={{fontSize:12,opacity:.8}}>ExileDeck v{APP_VERSION} · Asking prices only. Trade estimates use up to 10 low listings. Check the league and filters before selling.</div></Row>
   </PanelSection>
 }
 
 export default definePlugin(()=>{
   const handler=addEventListener("scan",triggered);
   const frame=addEventListener("screenshot",screenshot);
+  const wsOcr=addEventListener("waystone_ocr",waystoneOcr);
+  const poeFocus=addEventListener("poe2_focus",()=>{void warmOcr(loadBackendAsset).catch(()=>{})});
+  const warmTimer=setTimeout(()=>{void warmOcr(loadBackendAsset).catch(()=>{})},3000);
   // Hotkey pressed while an overlay is open: the backend asks us to close the price-check modal.
   const closer=addEventListener("close_overlay",()=>{closePriceOverlay()});
   void settings(getStored(modeKey,"DeckQuote.runeshape")==="true");
-  void setHotkeyBackend(getHotkey());
-  void setRuneHotkeyBackend(getRuneHotkey());
+  // Send the Waystone / rune key first so a price-check key saved as F10 is not refused as a conflict.
+  void setRuneHotkeyBackend(getRuneHotkey()).then(()=>setHotkeyBackend(getHotkey())).catch(()=>{});
+  void setWaystoneOff(dangerOff());
   return {
     onDismount:()=>{
-      removeEventListener("scan",handler);removeEventListener("screenshot",frame);removeEventListener("close_overlay",closer);
+      removeEventListener("scan",handler);removeEventListener("screenshot",frame);removeEventListener("waystone_ocr",wsOcr);removeEventListener("poe2_focus",poeFocus);clearTimeout(warmTimer);removeEventListener("close_overlay",closer);
       reportOverlayOpen(false);
       activeFrame=-1;
       if(activeModal){
