@@ -1142,6 +1142,84 @@ class WaystoneTests(unittest.TestCase):
         self.assertEqual(main.locate_mods(mods, [])['boxes'], {})
 
 
+TIER_STATS = {'result': [
+    {'id': 'explicit', 'entries': [
+        {'id': 'life', 'text': '# to maximum Life'},
+        {'id': 'ms', 'text': '#% increased Movement Speed'},
+        {'id': 'minion', 'text': '# to Level of all Minion Skills'},
+        {'id': 'fire', 'text': '#% to Fire Resistance'},
+        {'id': 'cold', 'text': '#% to Cold Resistance'},
+        {'id': 'phys', 'text': 'Adds # to # Physical Damage to Attacks'},
+    ]},
+]}
+TIER_HEAD = 'Item Class: Boots\nRarity: Rare\nStorm Stride\nExpert Greaves\n--------\nItem Level: 82\n--------\n'
+
+
+class TierMinimumTests(_NoLiveItems):
+    def parse(self, body, head=TIER_HEAD):
+        with patch('main.request', return_value=TIER_STATS):
+            return main.parse(head + body)
+
+    def tier_mins(self, item):
+        return {m['id']: m.get('tier_min') for m in item['mods']}
+
+    def test_lower_end_of_range_or_exact_value(self):
+        item = self.parse(
+            '{ Prefix Modifier "Vigorous" (Tier: 2) }\n+120(110-129) to maximum Life\n'
+            '{ Prefix Modifier "Fast" (Tier: 1) }\n35% increased Movement Speed\n'
+            '{ Suffix Modifier "of Minions" (Tier: 3) }\n+3 to Level of all Minion Skills\n'
+            '{ Suffix Modifier "of Flames" (Tier: 4) }\n+19(21-25)% to Fire Resistance\n')
+        # A roll below its range must not exclude the item itself.
+        self.assertEqual(self.tier_mins(item), {'life': 110, 'ms': 35, 'minion': 3, 'fire': 19})
+
+    def test_two_value_mod_averages_lower_ends(self):
+        for line, low in (('Adds 10(8-12) to 20(18-24)', [8, 18]), ('Adds 1 to 20(18-24)', [1, 18])):
+            mod = self.parse('{ Prefix Modifier "Flaring" (Tier: 1) }\n' + line + ' Physical Damage to Attacks\n')['mods'][0]
+            self.assertEqual(mod['tier_range'], low)
+            self.assertEqual(mod['tier_min'], sum(low) // 2)
+            self.assertIn(f'min {low[0]} to {low[1]} (avg', main.format_mod_bound(mod, mod['tier_min']))
+
+    def test_pseudo_total_sums_lower_ends(self):
+        item = self.parse('{ Suffix Modifier "of Flames" (Tier: 4) }\n+24(21-25)% to Fire Resistance\n'
+                          '{ Suffix Modifier "of Ice" (Tier: 1) }\n+45(41-45)% to Cold Resistance\n')
+        pseudo = next(e for e in item['extras'] if e['id'] == main.PSEUDO_IDS['ele_res'])
+        self.assertEqual((pseudo['roll'], pseudo['tier_min']), (69, 62))
+        bounds = next(main.plans(item, [], True))[1]
+        self.assertEqual(bounds[pseudo['id']], 62)
+
+    def test_auto_starts_at_tier_then_falls_back_to_percent(self):
+        item = self.parse('{ Prefix Modifier "Vigorous" (Tier: 2) }\n+120(110-129) to maximum Life\n'
+                          '{ Prefix Modifier "Fast" (Tier: 1) }\n35% increased Movement Speed\n')
+        steps = list(main.plans(item, [], True))
+        self.assertEqual([s[1] for s in steps], [{'ms': 35, 'life': 110}, {'ms': 28, 'life': 96}, {'ms': 21}])
+        self.assertEqual([s[2] for s in steps], ['2 mods · Tier min', '2 mods · 80%', '1 mod · 60%'])
+        self.assertEqual([s[3]['percent'] for s in steps], ['tier', 80, 60])
+
+    def test_manual_tier_option(self):
+        item = self.parse('{ Prefix Modifier "Vigorous" (Tier: 2) }\n+120(110-129) to maximum Life\n')
+        for percent, minimum in (('tier', 110), (90, 108), ('bogus', 96)):
+            bounds = next(main.plans(item, dict(mods=['life'], percent=percent), False))[1]
+            self.assertEqual(bounds, {'life': minimum})
+
+    def test_without_advanced_text_keeps_percent(self):
+        item = self.parse('+120 to maximum Life\n')
+        self.assertEqual(self.tier_mins(item), {'life': None})
+        self.assertEqual(next(main.plans(item, [], True))[1], {'life': 96})
+        self.assertEqual(next(main.plans(item, dict(mods=['life'], percent='tier'), False))[1], {'life': 96})
+
+    def test_properties_keep_percent(self):
+        item = self.parse('{ Prefix Modifier "Vigorous" (Tier: 2) }\n+120(110-129) to maximum Life\n',
+                          TIER_HEAD.replace('Item Level', 'Armour: 200\nItem Level'))
+        opts = dict(mods=['life'], percent='tier', potential_quality=False)
+        self.assertEqual(next(main.plans(item, opts, False))[1], {'life': 110, 'equipment.ar': 160})
+
+    def test_uniques_have_no_tier_minimum(self):
+        with patch('main.request', return_value=STATS):
+            item = main.parse(UNIQUE)
+        self.assertFalse(any('tier_min' in m for m in item['mods']))
+        self.assertEqual(next(main.plans(item, [], True))[3]['percent'], 80)
+
+
 class ImplicitHeaderTests(unittest.TestCase):
     RING = '''Item Class: Rings
 Rarity: Rare
