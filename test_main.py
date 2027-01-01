@@ -1700,6 +1700,12 @@ class FlaskAndRelicTests(unittest.TestCase):
         self.assertEqual(self.stat_values(q), {
             'explicit.amount': {'max': -40}, 'explicit.instant': None, 'explicit.per_use': {'max': -24}})
 
+    def test_flask_without_selected_mods_still_finds_only_flasks(self):
+        q = self.queries(self.LIFE_FLASK, {'mods': {}, 'match_base': True}, auto=False)[0]
+        self.assertEqual((q['type'], self.stat_values(q)), ('Ultimate Life Flask', {}))
+        q = self.queries(self.LIFE_FLASK, {'mods': {}, 'match_base': False}, auto=False)[0]
+        self.assertEqual(q['filters']['type_filters']['filters']['category'], {'option': 'flask.life'})
+
     def test_reduced_mod_keeps_custom_minimum(self):
         q = self.queries(self.LIFE_FLASK, {'mods': {'explicit.per_use': 30}, 'match_base': False}, auto=False)[0]
         self.assertEqual(self.stat_values(q), {'explicit.per_use': {'max': -30}})
