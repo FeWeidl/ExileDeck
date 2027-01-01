@@ -530,7 +530,8 @@ active_rune_hotkey = 'F10'
 # GGG's macro rules allow one fixed action per manual key press; a single chat command counts as one.
 # https://www.pathofexile.com/developer/docs/index#policy
 CHAT_COMMANDS = ('/hideout', '/exit', '/leave', '/guild', '/remaining', '/reset_xp')
-CHAT_OPEN_SECONDS = .08
+CHAT_SETTLE_SECONDS = .08  # after opening the chat and again before sending
+CHAT_ENTER_HOLD = .05  # longer than one frame at 30 fps, so the game cannot miss Enter
 active_chat_hotkeys = {}  # command -> key; empty means all commands are off
 NO_ITEM_COPIED = (
     'No item copied. If your stash or a shop (Ange) is open, the game sends the copy to its search box. '
@@ -818,13 +819,13 @@ class Hotkey:
             strokes.append((code,level==1))
         return strokes
 
-    def tap(self, code, shift=0):
+    def tap(self, code, shift=0, hold=.01):
         try:
             if shift:
                 self.xt.XTestFakeKeyEvent(self.d,shift,1,0)
             self.xt.XTestFakeKeyEvent(self.d,code,1,0)
             self.x.XFlush(self.d)
-            time.sleep(.01)
+            time.sleep(hold)
         finally:
             self.xt.XTestFakeKeyEvent(self.d,code,0,0)
             if shift:
@@ -852,15 +853,17 @@ class Hotkey:
         # A held modifier would garble the command, and a garbled command is a public chat message.
         if any(map(held,(shift,self.keys[1],self.keys[2]))) or not self.focused():
             return False
-        self.tap(enter)
-        time.sleep(CHAT_OPEN_SECONDS)
+        self.tap(enter,hold=CHAT_ENTER_HOLD)
+        time.sleep(CHAT_SETTLE_SECONDS)
         for code,shifted in strokes:
             if not self.focused():
                 return False
             self.tap(code,shift if shifted else 0)
+        time.sleep(CHAT_SETTLE_SECONDS)
         if not self.focused():
             return False
-        self.tap(enter)
+        # Never press Enter again as a retry: if the first one worked, it would reopen the chat.
+        self.tap(enter,hold=CHAT_ENTER_HOLD)
         return True
 
     def pointer_norm(self):

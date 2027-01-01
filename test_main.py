@@ -1726,6 +1726,22 @@ class ChatCommandTests(unittest.TestCase):
         keys = [36, 61, 104, 123, 108, 119, 36]
         self.assertEqual(screen.sent, [(k, down) for k in keys for down in (1, 0)])
 
+    def test_enter_is_held_across_a_frame_and_waits_for_the_text(self):
+        screen = self.screen()
+        with patch('main.time.sleep', side_effect=lambda s: screen.sent.append(('sleep', s))):
+            self.assertTrue(screen.send_chat('/exit', 73))
+        frame = 1 / 30
+        for at in [i for i, event in enumerate(screen.sent) if event == (36, 1)]:
+            self.assertEqual(screen.sent[at + 1][0], 'sleep')
+            self.assertGreater(screen.sent[at + 1][1], frame)
+        last = max(i for i, event in enumerate(screen.sent) if event == (36, 1))
+        pause = 0
+        while screen.sent[last - 1][0] == 'sleep':
+            last -= 1
+            pause += screen.sent[last][1]
+        self.assertGreater(pause, 2 * frame)
+        self.assertEqual(screen.sent.count((36, 1)), 2)
+
     def test_shift_is_held_only_for_characters_that_need_it(self):
         screen = self.screen()
         self.assertTrue(self.send(screen, '/reset_xp'))
