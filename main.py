@@ -1717,8 +1717,9 @@ def parse_mods(parts, by_kind, item_class=''):
                 'implicit': ('implicit',),
                 'enchant': ('enchant',),
                 'rune': ('rune', 'enchant'),
-                'fractured': ('fractured', 'explicit'),
-                'desecrated': ('desecrated', 'explicit'),
+                # Trade's explicit ids also match fractured and desecrated rolls; the other ids match only their own kind.
+                'fractured': ('explicit', 'fractured'),
+                'desecrated': ('explicit', 'desecrated'),
             }.get(kind, ('explicit',))
             stat_id = None
             negated = False
@@ -1740,6 +1741,8 @@ def parse_mods(parts, by_kind, item_class=''):
                 bucket = by_kind.get('sanctum' if item_class == 'Relics' else matched_kind, {})
                 stat_id, negated = next(((bucket[p], neg) for p, neg in flask_relic_patterns(pattern, item_class)
                                          if p in bucket), (None, False))
+            if kind in ('fractured', 'desecrated'):
+                matched_kind = kind  # keep the tag in the overlay
             hashes = pattern.count('#')
             if stat_id and hashes <= 2 and not re.search(r'-\d', clean):
                 nums = [float(x) for x in re.findall(r'\d+(?:\.\d+)?', clean)]
