@@ -47,7 +47,7 @@ type Listing=Coin & {
 type SellerStatus="securable"|"available"|"any";
 type SearchFilters={match_base:boolean,use_ilvl:boolean,corrupted:"any"|"true"|"false",status:SellerStatus,percent:Percent,pseudo?:boolean,potential_quality?:boolean,potential_sockets?:boolean};
 type SearchPayload=SearchFilters & {mods:string[]|Record<string,number|null>,props?:Record<string,number|null>,unique?:string};
-type AutoPayload={mods:string[],tier_default:boolean,instant_only:boolean,unique?:string};
+type AutoPayload={mods:string[],tier_default:boolean,instant_only:boolean,auto_retry:boolean,unique?:string};
 type StackValue={have:number,full?:number,rows:(Coin&{have:string,full?:string})[]};
 type Reply={checkedAt?:string,choose?:string[],identified_as?:string,price_fixed?:boolean,stack?:StackValue,quotes?:Quote[],listings?:Listing[],total?:string|null,sample?:number,details?:string[],gems?:string[],match?:string,scope?:string,filters?:SearchFilters,bounds?:Record<string,number|null>,attempts?:number,automatic?:boolean,warning?:string,error?:string,leagues?:string[],item?:Gear,raw?:string,source?:string,rows?:string[]};
 
@@ -62,6 +62,7 @@ const runeHotkeyKey="ExileDeck.runeHotkey";
 const chatHotkeysKey="ExileDeck.chatHotkeys";
 const tierDefaultKey="ExileDeck.tierDefault";
 const instantOnlyKey="ExileDeck.instantOnly";
+const autoRetryKey="ExileDeck.autoRetry";
 type History={enabled:boolean,last:string,history:{name:string,stack:number,price:string,coin?:Coin,best:boolean}[]};
 const setUiBusy=callable<[boolean,number|undefined],boolean>("set_ui_busy");
 const uiIsCurrent=callable<[number|undefined],boolean>("ui_is_current");
@@ -146,6 +147,9 @@ function tierDefault(){return localStorage.getItem(tierDefaultKey)!=="false"}
 
 /** Saved setting: only price against instant-buyout listings (on by default). */
 function instantOnly(){return localStorage.getItem(instantOnlyKey)!=="false"}
+
+/** Saved setting: Auto searches again with fewer filters when nothing is found (on by default). */
+function autoRetry(){return localStorage.getItem(autoRetryKey)!=="false"}
 
 function sellerStatus(includeOffline:boolean):SellerStatus{
   return includeOffline?"any":instantOnly()?"securable":"available";
@@ -394,7 +398,7 @@ async function stillCurrent(generation?:number){
 }
 
 async function autoPrice(raw:string,league:string){
-  const result=await query("auto",raw,league,{mods:[],tier_default:tierDefault(),instant_only:instantOnly()});
+  const result=await query("auto",raw,league,{mods:[],tier_default:tierDefault(),instant_only:instantOnly(),auto_retry:autoRetry()});
   result.checkedAt=new Date().toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit"});
   return result;
 }
@@ -715,7 +719,7 @@ function PriceOverlayModal({
     setBusy(true);
     try{
       const quote=pickedUnique
-        ? await query("auto",raw,league,{mods:[],tier_default:tierDefault(),instant_only:instantOnly(),unique:pickedUnique})
+        ? await query("auto",raw,league,{mods:[],tier_default:tierDefault(),instant_only:instantOnly(),auto_retry:autoRetry(),unique:pickedUnique})
         : await autoPrice(raw,league);
       if(raw===latest && (quote.quotes?.length || quote.sample!==undefined)){
         lastQuote={raw,league,result:quote};
@@ -758,7 +762,7 @@ function PriceOverlayModal({
     if(busy)return;
     setBusy(true);
     try{
-      const quote=await query("auto",raw,league,{mods:[],tier_default:tierDefault(),instant_only:instantOnly(),unique:name});
+      const quote=await query("auto",raw,league,{mods:[],tier_default:tierDefault(),instant_only:instantOnly(),auto_retry:autoRetry(),unique:name});
       quote.checkedAt=new Date().toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit"});
       setPickedUnique(name);
       setResult(quote);
@@ -1380,6 +1384,7 @@ function ChatCommandSettings({keys,onPick}:{keys:Record<string,string>,onPick:(c
 function PriceCheckSettings(){
   const [tier,setTier]=useState(tierDefault);
   const [instant,setInstant]=useState(instantOnly);
+  const [retry,setRetry]=useState(autoRetry);
   const [open,setOpen]=useState(false);
   return <>
     <Row><ButtonItem layout="below" onClick={()=>setOpen(!open)}>{open?"Hide":"Edit"} price check settings</ButtonItem></Row>
@@ -1393,6 +1398,11 @@ function PriceCheckSettings(){
       description={instant?"In-person listings are ignored; they are often price fixers":"In-person listings are included"}
       checked={instant}
       onChange={v=>{setInstant(v);localStorage.setItem(instantOnlyKey,String(v))}}/></Row>}
+    {open && <Row><ToggleField
+      label="Retry with fewer filters"
+      description={retry?"If nothing is found, Auto searches again with fewer filters":"One search per price check; loosen the filters yourself if nothing is found"}
+      checked={retry}
+      onChange={v=>{setRetry(v);localStorage.setItem(autoRetryKey,String(v))}}/></Row>}
   </>;
 }
 

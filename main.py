@@ -2637,6 +2637,7 @@ def parse_options(selected):
             use_ilvl=bool(selected.get('use_ilvl', False)),
             corrupted=corrupted,
             status=status,
+            auto_retry=selected.get('auto_retry') is not False,
             props=selected.get('props') if isinstance(selected.get('props'), dict) else None,
             pseudo=selected.get('pseudo') is not False,
             potential_quality=selected.get('potential_quality') is not False,
@@ -2653,6 +2654,7 @@ def parse_options(selected):
         use_ilvl=False,
         corrupted='any',
         status='securable',
+        auto_retry=True,
         props=None,
         pseudo=True,
         potential_quality=True,
@@ -2741,6 +2743,8 @@ def plans(item, selected, auto):
                 candidates.append(([], 0, status))
                 if status != 'securable':
                     candidates.append(([], 0, 'any'))
+        if not opts['auto_retry']:
+            candidates = candidates[:1]
     else:
         mods = [m for m in item['mods'] if m['id'] in opts['mod_ids']]
         candidates = [(mods, opts['percent'], opts['status'])]
@@ -3152,10 +3156,11 @@ def price(item, league, selected, auto=False):
         return dict(
             match=match,
             details=item.get('details', []),
-            error=f"No priced matches for {item['base']} in {league} after {attempt} searches.",
+            error=f"No priced matches for {item['base']} in {league} after {attempt} search{'es' if attempt > 1 else ''}.",
             automatic=True,
             attempts=attempt,
-            bounds={},
+            # Without retries the searched filters stay selected, so they can be loosened by hand.
+            bounds={} if parse_options(selected)['auto_retry'] else bounds,
             total=summary["total"],
             sample=0,
             scope=scope,
