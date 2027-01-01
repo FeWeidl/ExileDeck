@@ -22,8 +22,6 @@ import {isRangeMod,rangeQueryMin,rangeScaleForMin,nudgeScale,rangeText,scaledRan
 import {FaCoins} from "react-icons/fa";
 import {TradeLinkButton,closeTradeLink} from "./trade/TradeLink";
 import type {TradeSearch} from "./trade/link";
-import {StyleSetting} from "./theme/StyleSetting";
-import {C,overlayStyle,styleCss} from "./theme/styles";
 
 type Mod={id:string,label:string,roll:number|null,min:number|null,kind?:string,tier?:number,tiers?:number[],parts?:string,affix?:string,lo?:number,hi?:number,variable?:boolean,roll_lo?:number,roll_hi?:number,range_text?:string,tier_min?:number,tier_range?:[number,number]};
 /** Minimum setting: a percentage of the roll, or the lower end of the mod's tier (at least 80% of the roll). */
@@ -436,7 +434,7 @@ function Amount({coin,amount,size=26,showName=true}:{coin:Coin,amount:string,siz
   return <span style={{display:"inline-flex",alignItems:"center",gap:6,fontWeight:600}}>
     <span>{amount}</span>
     <CoinIcon coin={coin} size={size}/>
-    {showName && <span style={{fontSize:13,color:C.coinName,fontWeight:400}}>{coin.name}</span>}
+    {showName && <span style={{fontSize:13,color:"#c7d9e3",fontWeight:400}}>{coin.name}</span>}
   </span>;
 }
 
@@ -798,50 +796,71 @@ function PriceOverlayModal({
     fontSize:11,
     lineHeight:"15px",
     borderRadius:4,
-    background:active?C.chipOn:C.chip,
-    color:active?C.chipOnText:C.chipText,
-    border:active?"1px solid "+C.accentStrong:"1px solid "+C.chipBorder,
+    background:active?"#1f4b57":"#162530",
+    color:active?"#8ef0da":"#c4d6e0",
+    border:active?"1px solid #64d5bd":"1px solid #2b4250",
   });
 
   const corruptLabel=corrupted==="any"?"Corrupt: Any":corrupted==="false"?"Clean":"Corrupted";
   const scopePreview=matchBase||!item.category ? item.base : "Any "+(item.category_label||item.base);
 
   return <ModalRoot closeModal={closeModal} onCancel={closeModal} bAllowFullSize>
-    <style>{styleCss(overlayStyle())}</style>
-    <Focusable className="exiledeck-overlay" flow-children="column" style={{
-      background:C.panel,
-      color:C.text,
+    <style>{`
+      .exiledeck-btn {
+        transition: box-shadow 0.08s ease, border-color 0.08s ease, background 0.08s ease !important;
+      }
+      .exiledeck-chip {
+        width: auto !important;
+        min-width: 0 !important;
+        flex: 0 0 auto !important;
+      }
+      .exiledeck-btn.gpfocus,
+      .exiledeck-btn:focus,
+      .exiledeck-btn.gpfocuswithin {
+        outline: 2px solid #ffce6b !important;
+        outline-offset: 1px !important;
+        box-shadow: 0 0 0 3px rgba(255, 206, 107, 0.35) !important;
+        background: #275866 !important;
+        color: #ffffff !important;
+        border-color: #ffce6b !important;
+        position: relative !important;
+        z-index: 2 !important;
+      }
+    `}</style>
+    <Focusable flow-children="column" style={{
+      background:"#0c1720",
+      color:"#edf5fa",
       padding:"8px 12px",
       borderRadius:8,
-      borderLeft:"4px solid "+C.accentStrong,
+      borderLeft:"4px solid #64d5bd",
       width:"86vw",
       maxWidth:820,
       minWidth:0,
       boxSizing:"border-box",
     }}>
       {/* Compact Header */}
-      <div className="exiledeck-head" style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,marginBottom:4}}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,marginBottom:4}}>
         <div style={{display:"flex",alignItems:"baseline",gap:8,minWidth:0,flexWrap:"wrap"}}>
-          <span className={"exiledeck-name exiledeck-"+item.rarity.toLowerCase()} style={{fontSize:16,fontWeight:700,color:C.title}}>{pickedUnique || result.identified_as || item.name}</span>
-          <span style={{fontSize:11,color:C.accent,fontWeight:600}}>
+          <span style={{fontSize:16,fontWeight:700,color:"#fff"}}>{pickedUnique || result.identified_as || item.name}</span>
+          <span style={{fontSize:11,color:"#78decc",fontWeight:600}}>
             {item.rarity.toUpperCase()}
             {item.name!==item.base ? ` · ${item.base}` : ""}
             {item.ilvl ? ` · iLvl ${item.ilvl}` : ""}
             {item.corrupted ? " · CORRUPT" : ""}
           </span>
         </div>
-        <div style={{fontSize:11,color:C.muted,flexShrink:0}}>{league}</div>
+        <div style={{fontSize:11,color:"#9bb4c4",flexShrink:0}}>{league}</div>
       </div>
 
       {/* Compact Action Bar */}
       <Focusable flow-children="row" style={{display:"flex",gap:5,marginBottom:4,flexWrap:"wrap",padding:"1px 0"}}>
         {isGear && <DialogButtonPrimary
-          className={"exiledeck-btn exiledeck-chip exiledeck-search"+(dirty?" exiledeck-dirty":"")}
+          className="exiledeck-btn exiledeck-chip"
           disabled={busy}
           onClick={runManualSearch}
           style={{
             padding:"3px 10px",fontSize:11.5,lineHeight:"15px",fontWeight:700,
-            background:dirty?C.searchDirty:undefined,
+            background:dirty?"#2a7a69":undefined,
           }}
         >
           {busy ? "Searching…" : `Search (${activeIds.length})`}
@@ -934,8 +953,8 @@ function PriceOverlayModal({
         </DialogButton>}
       </Focusable>}
 
-      {!!result.choose?.length && !pickedUnique && <Focusable flow-children="column" style={{background:C.box,border:"1px solid "+C.boxBorder,borderRadius:6,padding:"8px 10px",marginBottom:6}}>
-        <div style={{fontSize:12,color:C.warn,fontWeight:600,marginBottom:5}}>
+      {!!result.choose?.length && !pickedUnique && <Focusable flow-children="column" style={{background:"#122431",border:"1px solid #243b49",borderRadius:6,padding:"8px 10px",marginBottom:6}}>
+        <div style={{fontSize:12,color:"#ffd487",fontWeight:600,marginBottom:5}}>
           Unidentified unique · {result.choose.length} uniques use {item.base}. Pick one to price it (A).
         </div>
         <Focusable flow-children="row" style={{display:"flex",flexWrap:"wrap",gap:5}}>
@@ -947,33 +966,33 @@ function PriceOverlayModal({
       {/* Two-Column Content */}
       <Focusable flow-children="row" style={{display:"flex",gap:10,alignItems:"flex-start"}}>
         {/* Left: Prices, Item Inspector (always visible) & Vertical Selectable Listings */}
-        <Focusable className="exiledeck-box" flow-children="column" style={{
+        <Focusable flow-children="column" style={{
           flex:"0 0 42%",
-          background:C.box,
+          background:"#122431",
           borderRadius:6,
           padding:"7px 9px",
-          border:"1px solid "+C.boxBorder,
+          border:"1px solid #243b49",
           boxSizing:"border-box",
           maxHeight:420,
           overflowY:"auto",
         }}>
-          {dirty && <div style={{background:C.warnBg,color:C.warn,padding:"3px 7px",borderRadius:4,fontSize:11,fontWeight:600,marginBottom:5}}>
+          {dirty && <div style={{background:"#3b2f12",color:"#ffd487",padding:"3px 7px",borderRadius:4,fontSize:11,fontWeight:600,marginBottom:5}}>
             Filters changed — press Search
           </div>}
-          {result.sample!==undefined && <div style={{background:C.summary,padding:"5px 7px",borderRadius:4,marginBottom:5,fontSize:11.5}}>
+          {result.sample!==undefined && <div style={{background:"#1b3342",padding:"5px 7px",borderRadius:4,marginBottom:5,fontSize:11.5}}>
             <b>{result.total==null?"Matches unknown":result.total+(result.total==="1"?" match":" matches")}</b>
-            {result.scope && <span style={{color:C.summaryText}}> · {result.scope}</span>}
-            <div style={{color:result.sample<3?C.warn:C.accent,fontSize:10.5}}>
+            {result.scope && <span style={{color:"#b0c7d5"}}> · {result.scope}</span>}
+            <div style={{color:result.sample<3?"#ffd487":"#78decc",fontSize:10.5}}>
               {result.sample} {result.sample===1?"price":"prices"} used
               {result.checkedAt ? " · "+result.checkedAt : ""}
             </div>
           </div>}
-          {result.error && <div style={{color:C.warn,fontSize:12,marginBottom:5}}>{result.error}</div>}          {result.price_fixed && <div style={{background:C.errorBg,color:C.error,padding:"4px 7px",borderRadius:4,fontSize:11,fontWeight:600,marginBottom:5}}>
+          {result.error && <div style={{color:"#ffd487",fontSize:12,marginBottom:5}}>{result.error}</div>}          {result.price_fixed && <div style={{background:"#3b1d1d",color:"#ff9b8f",padding:"4px 7px",borderRadius:4,fontSize:11,fontWeight:600,marginBottom:5}}>
             Likely price fixed · most listings use unusual currencies
           </div>}
-          {result.quotes?.map(q=><div key={q.name} style={{padding:"4px 0",borderBottom:"1px solid "+C.line,fontSize:16}}>
+          {result.quotes?.map(q=><div key={q.name} style={{padding:"4px 0",borderBottom:"1px solid #294150",fontSize:16}}>
             <Amount coin={q} amount={q.amount} size={22}/>
-            {q.count!==undefined && <div style={{fontSize:10.5,color:C.quoteText,marginTop:1}}>
+            {q.count!==undefined && <div style={{fontSize:10.5,color:"#a8c0cf",marginTop:1}}>
               {q.low===q.high?"Ask "+q.low:"Range "+q.low+"–"+q.high} · {q.count} {q.count===1?"listing":"listings"}
             </div>}
           </div>)}
@@ -982,37 +1001,37 @@ function PriceOverlayModal({
             const hasDetails=Boolean(l.item_name || l.base || l.props?.length || l.implicits?.length || l.runes?.length || l.fractured?.length || l.explicits?.length);
             return <div style={{
               marginTop:6,
-              background:C.inspect,
-              border:"1px solid "+C.highlight,
+              background:"#0a141c",
+              border:"1px solid #ffce6b",
               borderRadius:5,
               padding:"6px 8px",
               fontSize:11,
               lineHeight:1.35,
             }}>
               <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:6,marginBottom:2}}>
-                <span style={{color:C.highlight,fontWeight:700,fontSize:12}}>{l.item_name || l.base || "Listed Item"}</span>
+                <span style={{color:"#ffce6b",fontWeight:700,fontSize:12}}>{l.item_name || l.base || "Listed Item"}</span>
                 <Amount coin={l} amount={l.amount} size={15} showName={false}/>
               </div>
-              <div style={{fontSize:10,color:C.muted,marginBottom:3}}>
+              <div style={{fontSize:10,color:"#9bb4c4",marginBottom:3}}>
                 {l.base && l.base!==l.item_name ? l.base : ""}
                 {l.ilvl ? `${l.base && l.base!==l.item_name ? " · " : ""}iLvl ${l.ilvl}` : ""}
                 {l.sockets ? ` · ${l.sockets} ${l.sockets===1?"socket":"sockets"}` : ""}
                 {l.corrupted ? " · CORRUPTED" : ""}
                 {l.age ? ` · ${l.age} ago` : ""}
               </div>
-              {!!l.props?.length && <div style={{fontSize:10,color:C.inspectProps,marginBottom:3,paddingBottom:3,borderBottom:"1px solid "+C.inspectLine}}>
+              {!!l.props?.length && <div style={{fontSize:10,color:"#cbdbe6",marginBottom:3,paddingBottom:3,borderBottom:"1px solid #1f3340"}}>
                 {l.props.join(" · ")}
               </div>}
-              {!hasDetails && <div style={{color:C.hint,fontSize:10.5}}>No item modifiers returned for this listing.</div>}
-              {l.implicits?.map((m,idx)=><div key={"imp"+idx} style={{color:C.accent}}>[IMP] {m}</div>)}
-              {l.runes?.map((m,idx)=><div key={"run"+idx} style={{color:C.warn}}>[RUNE] {m}</div>)}
-              {l.fractured?.map((m,idx)=><div key={"fra"+idx} style={{color:C.fractured}}>[FRAC] {m}</div>)}
-              {l.explicits?.map((m,idx)=><div key={"exp"+idx} style={{color:C.explicit}}>{m}</div>)}
+              {!hasDetails && <div style={{color:"#8fa9ba",fontSize:10.5}}>No item modifiers returned for this listing.</div>}
+              {l.implicits?.map((m,idx)=><div key={"imp"+idx} style={{color:"#78decc"}}>[IMP] {m}</div>)}
+              {l.runes?.map((m,idx)=><div key={"run"+idx} style={{color:"#ffd487"}}>[RUNE] {m}</div>)}
+              {l.fractured?.map((m,idx)=><div key={"fra"+idx} style={{color:"#e8c57b"}}>[FRAC] {m}</div>)}
+              {l.explicits?.map((m,idx)=><div key={"exp"+idx} style={{color:"#a8ccf0"}}>{m}</div>)}
             </div>;
           })()}
           {!!result.listings?.length && <div style={{marginTop:6}}>
-            <div style={{fontSize:10,letterSpacing:.6,color:C.hint,marginBottom:3}}>
-              LISTINGS <span style={{color:C.accentStrong}}>(A: inspect · →: mods)</span>
+            <div style={{fontSize:10,letterSpacing:.6,color:"#8fa9ba",marginBottom:3}}>
+              LISTINGS <span style={{color:"#64d5bd"}}>(A: inspect · →: mods)</span>
             </div>
             <div style={{display:"flex",flexDirection:"column",gap:3,padding:"1px 0"}}>
               {result.listings.slice(0,10).map((l,i)=>{
@@ -1020,37 +1039,37 @@ function PriceOverlayModal({
                 const label=l.base || l.item_name || "";
                 return <DialogButton
                   key={i}
-                  className={"exiledeck-btn exiledeck-listing"+(selected?" exiledeck-selected":"")}
+                  className="exiledeck-btn"
                   onClick={()=>setInspectIdx(selected?null:i)}
                   style={{
                     display:"flex",alignItems:"center",justifyContent:"space-between",gap:6,
                     width:"100%",padding:"3px 7px",minWidth:0,borderRadius:4,fontSize:11.5,lineHeight:"15px",
-                    background:selected?C.listingOn:C.listing,
-                    color:C.text,
-                    border:selected?"1px solid "+C.highlight:"1px solid "+C.listingBorder,
+                    background:selected?"#234d5b":"#1a303e",
+                    color:"#edf5fa",
+                    border:selected?"1px solid #ffce6b":"1px solid #2b4554",
                   }}
                 >
                   <span style={{display:"inline-flex",alignItems:"center",gap:4,flexShrink:0}}>
                     <span style={{fontWeight:700}}>{l.amount}</span>
                     <CoinIcon coin={l} size={15}/>
-                    {l.age && <span style={{color:C.listingText,fontSize:10.5}}>{l.age}</span>}
-                    {(l.count??1)>1 && <span style={{color:C.warn,fontSize:10.5,fontWeight:700}}>×{l.count}</span>}
+                    {l.age && <span style={{color:"#9ab4c4",fontSize:10.5}}>{l.age}</span>}
+                    {(l.count??1)>1 && <span style={{color:"#ffd487",fontSize:10.5,fontWeight:700}}>×{l.count}</span>}
                   </span>
-                  <span style={{fontSize:10.5,color:selected?C.highlight:C.listingText,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>
+                  <span style={{fontSize:10.5,color:selected?"#ffce6b":"#9ab4c4",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>
                     {selected ? "▼ Hide" : label}
                   </span>
                 </DialogButton>;
               })}
             </div>
           </div>}
-          {result.match && <div style={{marginTop:6,fontSize:11,fontWeight:600,color:/Base only|Offline/.test(result.match)?C.warn:C.accent}}>
+          {result.match && <div style={{marginTop:6,fontSize:11,fontWeight:600,color:/Base only|Offline/.test(result.match)?"#ffd487":"#78decc"}}>
             {result.automatic?"Auto":"Manual"} · {result.match}{(result.attempts||0)>1?" · Step "+result.attempts:""}
           </div>}
         </Focusable>
 
         {/* Right: Full Interactive Mod Checklist */}
         <Focusable flow-children="column" style={{flex:1,minWidth:0,maxHeight:420,overflowY:"auto",padding:"2px 4px"}}>
-          {!!extras.length && <div style={{fontSize:11,color:C.accent,fontWeight:600,marginBottom:4}}>
+          {!!extras.length && <div style={{fontSize:11,color:"#78decc",fontWeight:600,marginBottom:4}}>
             PSEUDO &amp; ITEM PROPERTIES ({Object.keys(selectedExtras).length} / {extras.length} ON)
           </div>}
           {extras.map((e,i)=>{
@@ -1058,46 +1077,46 @@ function PriceOverlayModal({
             const curMin=selectedExtras[e.id];
             const roll=extraRoll(e,extraOpts);
             const muted=e.kind==="pseudo" && !extraOpts.pseudo;
-            return <Focusable key={e.id || i} className={"exiledeck-row"+(isOn?" exiledeck-row-on":"")} flow-children="row" style={{display:"flex",alignItems:"center",gap:4,marginBottom:3,opacity:muted?0.55:1}}>
+            return <Focusable key={e.id || i} flow-children="row" style={{display:"flex",alignItems:"center",gap:4,marginBottom:3,opacity:muted?0.55:1}}>
               <DialogButton
                 className="exiledeck-btn"
                 disabled={busy||muted}
                 onClick={()=>toggleExtra(e)}
                 style={{
                   flex:1,minWidth:0,textAlign:"left",padding:"4px 8px",fontSize:11.5,lineHeight:"15px",borderRadius:4,
-                  background:isOn?C.modOn:C.modOff,
-                  color:isOn?C.modOnText:C.modOffText,
-                  border:isOn?"1px solid "+C.modOnBorder:"1px solid "+C.modOffBorder,
+                  background:isOn?"#173945":"#111e27",
+                  color:isOn?"#eef8fc":"#7d95a6",
+                  border:isOn?"1px solid #59ccb4":"1px solid #223542",
                 }}
               >
-                <span style={{color:isOn?C.accentStrong:C.checkOff,fontWeight:700,marginRight:5}}>{isOn?"☑":"☐"}</span>
-                <span className="exiledeck-tag" style={{color:isOn?C.warn:C.tagOff,marginRight:4}}>{e.kind==="pseudo"?"[PSEUDO]":e.exceptional?"[EXCEPTIONAL]":"[PROP]"}</span>
+                <span style={{color:isOn?"#64d5bd":"#5a7282",fontWeight:700,marginRight:5}}>{isOn?"☑":"☐"}</span>
+                <span style={{color:isOn?"#ffd487":"#6d8291",marginRight:4}}>{e.kind==="pseudo"?"[PSEUDO]":e.exceptional?"[EXCEPTIONAL]":"[PROP]"}</span>
                 <span>{extraLabel(e,extraOpts)}</span>
               </DialogButton>
               {isOn && roll!==null && e.id!==SOCKET_ID && <>
                 <DialogButton className="exiledeck-btn exiledeck-chip" disabled={busy} onClick={()=>nudgeExtra(e,-1)}
-                  style={{width:24,padding:"4px 6px",fontSize:12,lineHeight:"15px",fontWeight:700,background:C.step,color:C.stepText,border:"1px solid "+C.stepBorder}}>−</DialogButton>
-                <div style={{minWidth:38,textAlign:"center",fontSize:11,fontWeight:700,color:C.accent}}>
+                  style={{width:24,padding:"4px 6px",fontSize:12,lineHeight:"15px",fontWeight:700,background:"#162a36",color:"#c7d9e3",border:"1px solid #2b4554"}}>−</DialogButton>
+                <div style={{minWidth:38,textAlign:"center",fontSize:11,fontWeight:700,color:"#78decc"}}>
                   {curMin!==null && curMin!==undefined ? `min ${curMin}` : "Any"}
                 </div>
                 <DialogButton className="exiledeck-btn exiledeck-chip" disabled={busy} onClick={()=>nudgeExtra(e,1)}
-                  style={{width:24,padding:"4px 6px",fontSize:12,lineHeight:"15px",fontWeight:700,background:C.step,color:C.stepText,border:"1px solid "+C.stepBorder}}>+</DialogButton>
+                  style={{width:24,padding:"4px 6px",fontSize:12,lineHeight:"15px",fontWeight:700,background:"#162a36",color:"#c7d9e3",border:"1px solid #2b4554"}}>+</DialogButton>
               </>}
-              {isOn && e.id===SOCKET_ID && <div style={{minWidth:38,textAlign:"center",fontSize:11,fontWeight:700,color:C.accent}}>min {curMin}</div>}
+              {isOn && e.id===SOCKET_ID && <div style={{minWidth:38,textAlign:"center",fontSize:11,fontWeight:700,color:"#78decc"}}>min {curMin}</div>}
             </Focusable>;
           })}
-          <div style={{display:"flex",justifyContent:"space-between",fontSize:11,color:C.accent,fontWeight:600,marginBottom:4,marginTop:extras.length?6:0}}>
+          <div style={{display:"flex",justifyContent:"space-between",fontSize:11,color:"#78decc",fontWeight:600,marginBottom:4,marginTop:extras.length?6:0}}>
             <span>MODIFIERS ({activeIds.length} / {item.mods.length} ON)</span>
-            <span style={{color:C.hint,fontWeight:400}}>← listings · A toggle</span>
+            <span style={{color:"#8fa9ba",fontWeight:400}}>← listings · A toggle</span>
           </div>
-          {!item.mods.length && <div style={{fontSize:12,color:C.muted,padding:"6px 0"}}>
+          {!item.mods.length && <div style={{fontSize:12,color:"#9bb4c4",padding:"6px 0"}}>
             {item.rarity==="Gem" ? (result.details?.join(" · ") || "Exact gem search") : "No filterable modifiers parsed on this item."}
           </div>}
           {item.mods.map((m,i)=>{
             const covered=coveredSources.has(m.id);
             const isOn=!covered && Object.prototype.hasOwnProperty.call(selectedMods,m.id);
             const curMin=selectedMods[m.id];
-            return <Focusable key={m.id || i} className={"exiledeck-row"+(isOn?" exiledeck-row-on":"")} flow-children="row" style={{display:"flex",alignItems:"center",gap:4,marginBottom:3}}>
+            return <Focusable key={m.id || i} flow-children="row" style={{display:"flex",alignItems:"center",gap:4,marginBottom:3}}>
               <DialogButton
                 className="exiledeck-btn"
                 disabled={busy||covered}
@@ -1110,24 +1129,24 @@ function PriceOverlayModal({
                   fontSize:11.5,
                   lineHeight:"15px",
                   borderRadius:4,
-                  background:isOn?C.modOn:C.modOff,
-                  color:isOn?C.modOnText:C.modOffText,
-                  border:isOn?"1px solid "+C.modOnBorder:"1px solid "+C.modOffBorder,
+                  background:isOn?"#173945":"#111e27",
+                  color:isOn?"#eef8fc":"#7d95a6",
+                  border:isOn?"1px solid #59ccb4":"1px solid #223542",
                 }}
               >
-                <span style={{color:isOn?C.accentStrong:C.checkOff,fontWeight:700,marginRight:5}}>{isOn?"☑":"☐"}</span>
-                {covered && <span style={{color:C.tagOff,marginRight:4}}>[in pseudo]</span>}
-                {modPrefix(m) && <span className={"exiledeck-tag"+(m.kind==="fractured"?" exiledeck-fractured":"")} style={{color:isOn?C.warn:C.tagOff,marginRight:4}}>{modPrefix(m)}</span>}
-                <span>{modLabel(m)}</span>{m.range_text && <span style={{color:isOn?C.range:C.rangeOff,marginLeft:5}}>({m.range_text.slice(m.range_text.indexOf(" (")+2)}</span>}
+                <span style={{color:isOn?"#64d5bd":"#5a7282",fontWeight:700,marginRight:5}}>{isOn?"☑":"☐"}</span>
+                {covered && <span style={{color:"#6d8291",marginRight:4}}>[in pseudo]</span>}
+                {modPrefix(m) && <span style={{color:isOn?"#ffd487":"#6d8291",marginRight:4}}>{modPrefix(m)}</span>}
+                <span>{modLabel(m)}</span>{m.range_text && <span style={{color:isOn?"#9fd8ff":"#5f7a8c",marginLeft:5}}>({m.range_text.slice(m.range_text.indexOf(" (")+2)}</span>}
               </DialogButton>
               {isOn && m.roll!==null && <>
                 <DialogButton
                   className="exiledeck-btn exiledeck-chip"
                   disabled={busy}
                   onClick={()=>nudgeMod(m,-1)}
-                  style={{width:24,padding:"4px 6px",fontSize:12,lineHeight:"15px",fontWeight:700,background:C.step,color:C.stepText,border:"1px solid "+C.stepBorder}}
+                  style={{width:24,padding:"4px 6px",fontSize:12,lineHeight:"15px",fontWeight:700,background:"#162a36",color:"#c7d9e3",border:"1px solid #2b4554"}}
                 >−</DialogButton>
-                <div style={{minWidth:isRangeMod(m)?76:44,textAlign:"center",fontSize:11,fontWeight:700,color:C.accent,whiteSpace:"nowrap"}}>
+                <div style={{minWidth:isRangeMod(m)?76:44,textAlign:"center",fontSize:11,fontWeight:700,color:"#78decc",whiteSpace:"nowrap"}}>
                   {isRangeMod(m)
                     ? m.tier_range && curMin===m.tier_min ? `≥ ${m.tier_range[0]} to ${m.tier_range[1]}` : rangeText(m.lo!,m.hi!,Object.prototype.hasOwnProperty.call(rangeScales,m.id)?rangeScales[m.id]:rangeScaleForMin(m.lo!,m.hi!,curMin,plainPercent(percent)))
                     : (curMin!==null && curMin!==undefined ? `min ${curMin}` : "Any")}
@@ -1136,13 +1155,13 @@ function PriceOverlayModal({
                   className="exiledeck-btn exiledeck-chip"
                   disabled={busy}
                   onClick={()=>nudgeMod(m,1)}
-                  style={{width:24,padding:"4px 6px",fontSize:12,lineHeight:"15px",fontWeight:700,background:C.step,color:C.stepText,border:"1px solid "+C.stepBorder}}
+                  style={{width:24,padding:"4px 6px",fontSize:12,lineHeight:"15px",fontWeight:700,background:"#162a36",color:"#c7d9e3",border:"1px solid #2b4554"}}
                 >+</DialogButton>
               </>}
             </Focusable>;
           })}
-          {!!item.unmatched?.length && <div style={{marginTop:6,fontSize:10.5,color:C.unmatched,lineHeight:1.35}}>
-            <div style={{color:C.warn}}>Unmatched lines:</div>
+          {!!item.unmatched?.length && <div style={{marginTop:6,fontSize:10.5,color:"#8aa3b4",lineHeight:1.35}}>
+            <div style={{color:"#ffd487"}}>Unmatched lines:</div>
             {item.unmatched.map((u,i)=><div key={i}>· {u}</div>)}
           </div>}
         </Focusable>
@@ -1609,7 +1628,6 @@ function Panel(){
     {!!leagues.length && <Row><DropdownItem label="League" layout="below" disabled={!!busy}
       selectedOption={league} rgOptions={leagues.map(label=>({label,data:label}))}
       onChange={({data:l})=>{localStorage.setItem(key,l);setLeague(l);setResult({});setDirty(false)}}/></Row>}
-    <StyleSetting/>
     <PriceCheckSettings/>
     {!!league && <Row><ToggleField label="Gem lookup" description="Search by name without scanning an item." checked={lookup} onChange={setLookup}/></Row>}
     {lookup && league?<GemLookup key={league} league={league}/>:<>
