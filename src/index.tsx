@@ -20,6 +20,8 @@ import {
 import {useEffect, useState} from "react";
 import {isRangeMod,rangeQueryMin,rangeScaleForMin,nudgeScale,rangeText,scaledRange} from "./ranges";
 import {FaCoins} from "react-icons/fa";
+import {TradeLinkButton,closeTradeLink} from "./trade/TradeLink";
+import type {TradeSearch} from "./trade/link";
 
 type Mod={id:string,label:string,roll:number|null,min:number|null,kind?:string,tier?:number,tiers?:number[],parts?:string,affix?:string,lo?:number,hi?:number,variable?:boolean,roll_lo?:number,roll_hi?:number,range_text?:string,tier_min?:number,tier_range?:[number,number]};
 /** Minimum setting: a percentage of the roll, or the lower end of the mod's tier (at least 80% of the roll). */
@@ -49,7 +51,7 @@ type SearchFilters={match_base:boolean,use_ilvl:boolean,corrupted:"any"|"true"|"
 type SearchPayload=SearchFilters & {mods:string[]|Record<string,number|null>,props?:Record<string,number|null>,unique?:string};
 type AutoPayload={mods:string[],tier_default:boolean,instant_only:boolean,auto_retry:boolean,unique?:string};
 type StackValue={have:number,full?:number,rows:(Coin&{have:string,full?:string})[]};
-type Reply={checkedAt?:string,choose?:string[],identified_as?:string,price_fixed?:boolean,stack?:StackValue,quotes?:Quote[],listings?:Listing[],total?:string|null,sample?:number,details?:string[],gems?:string[],match?:string,scope?:string,filters?:SearchFilters,bounds?:Record<string,number|null>,attempts?:number,automatic?:boolean,warning?:string,error?:string,leagues?:string[],item?:Gear,raw?:string,source?:string,rows?:string[]};
+type Reply={search?:TradeSearch|null,checkedAt?:string,choose?:string[],identified_as?:string,price_fixed?:boolean,stack?:StackValue,quotes?:Quote[],listings?:Listing[],total?:string|null,sample?:number,details?:string[],gems?:string[],match?:string,scope?:string,filters?:SearchFilters,bounds?:Record<string,number|null>,attempts?:number,automatic?:boolean,warning?:string,error?:string,leagues?:string[],item?:Gear,raw?:string,source?:string,rows?:string[]};
 
 const query=callable<[string,string,string,string[]|SearchPayload|AutoPayload],Reply>("query");
 const setHotkeyBackend=callable<[string],string>("set_hotkey");
@@ -871,6 +873,7 @@ function PriceOverlayModal({
         >
           {activeIds.length===item.mods.length?"None":"All"}
         </DialogButton>}
+        <TradeLinkButton search={result.search} onOpenBrowser={closePriceOverlay} disabled={busy} className="exiledeck-btn exiledeck-chip" style={chipStyle(false)}/>
         <DialogButton className="exiledeck-btn exiledeck-chip" onClick={closeModal} style={chipStyle(false)}>✕ B</DialogButton>
       </Focusable>
 
@@ -1170,6 +1173,7 @@ function reportOverlayOpen(open:boolean){
 }
 
 function closePriceOverlay(){
+  closeTradeLink();
   const modal=activeModal;
   activeModal=null;
   reportOverlayOpen(false);
@@ -1180,6 +1184,7 @@ function closePriceOverlay(){
 
 function openPriceOverlay(item:Gear,raw:string,league:string,res:Reply){
   void hideOverlay();
+  closeTradeLink();
   if(activeModal){
     try{activeModal.Close()}catch{}
     activeModal=null;

@@ -3011,6 +3011,7 @@ def trade_rows(item, league, status, bounds, opts=None):
         result, retry_note = _diagnose_400(search_url, q, err)
     ids = result['result'][:10]
     summary = dict(total=match_total(result), sample=0, quotes=[], rows=[], listings=[])
+    summary['search'] = dict(league=league, id=result['id']) if result.get('id') else None
     if retry_note:
         summary['warning'] = retry_note
     if not ids:
@@ -3183,6 +3184,7 @@ def price(item, league, selected, auto=False):
             # Without retries the searched filters stay selected, so they can be loosened by hand.
             bounds={} if parse_options(selected)['auto_retry'] else bounds,
             total=summary["total"],
+            search=summary["search"],
             sample=0,
             scope=scope,
             filters=step_opts,
@@ -3193,6 +3195,7 @@ def price(item, league, selected, auto=False):
         automatic=False,
         bounds=bounds,
         total=summary["total"],
+        search=summary["search"],
         sample=0,
         scope=scope,
         filters=step_opts,
