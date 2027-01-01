@@ -111,7 +111,6 @@ const RUNE_HOTKEY_OPTIONS=[
   {label:"F7",data:"F7"},
   {label:"F6",data:"F6"},
   {label:"F8",data:"F8"},
-  {label:"Off",data:"Off"},
 ];
 
 let activeFrame=0;
@@ -128,7 +127,10 @@ function getHotkey(){
 
 function getRuneHotkey(){
   const saved=localStorage.getItem(runeHotkeyKey)||"F10";
-  return RUNE_HOTKEY_OPTIONS.some(o=>o.data===saved)?saved:"F10";
+  const key=RUNE_HOTKEY_OPTIONS.some(o=>o.data===saved)?saved:"F10";
+  // Never share a key with the price check: fall back to F10, or F11 if the price check uses F10.
+  if(key===getHotkey())return getHotkey()==="F10"?"F11":"F10";
+  return key;
 }
 
 function calcMin(roll:number|null,percent:number){
@@ -1257,14 +1259,14 @@ function GemLookup({league}:{league:string}){
   </>
 }
 
-function WaystoneDangerSettings(){
+function WaystoneDangerSettings({hotkey}:{hotkey:string}){
   const [off,setOff]=useState<string[]>(dangerOff);
   const [open,setOpen]=useState(false);
   return <>
     <Row><ButtonItem layout="below" onClick={()=>setOpen(!open)}>
       {open?"Hide":"Edit"} Waystone danger mods ({WAYSTONE_DANGERS.length-off.filter(id=>WAYSTONE_DANGERS.some(d=>d[0]===id)).length}/{WAYSTONE_DANGERS.length} on)
     </ButtonItem></Row>
-    {open && <Row><div style={{fontSize:12,color:"#b0c7d5"}}>Used by F10 on a hovered Waystone. Red = deadly, orange = warning.</div></Row>}
+    {open && <Row><div style={{fontSize:12,color:"#b0c7d5"}}>Used by {hotkey} on a hovered Waystone. Red = deadly, orange = warning.</div></Row>}
     {open && WAYSTONE_DANGERS.map(([id,text,level])=><Row key={id}><ToggleField
       label={text}
       description={level==="deadly"?"Deadly · red":"Warning · orange"}
@@ -1297,6 +1299,8 @@ const CORRUPTED_OPTIONS:[string,"any"|"true"|"false"][]=[
 function Panel(){
   const [lookup,setLookup]=useState(false);
   const [hotkey,setHotkey]=useState<string>(getHotkey);
+  const [runeHotkey,setRuneHotkey]=useState<string>(getRuneHotkey);
+  const [hotkeyNote,setHotkeyNote]=useState("");
   const visible=useQuickAccessVisible();
   const [status,setStatus]=useState<History>();
   async function refresh(enabled:boolean|null){
@@ -1425,15 +1429,38 @@ function Panel(){
       selectedOption={hotkey}
       rgOptions={HOTKEY_OPTIONS}
       onChange={({data:hk})=>{
+        if(hk===runeHotkey){
+          setHotkeyNote(`${hk} is already the Waystone / rune check hotkey. Pick another key.`);
+          return;
+        }
+        setHotkeyNote("");
         setHotkey(hk);
         localStorage.setItem(hotkeyKey,hk);
         void setHotkeyBackend(hk);
       }}
     /></Row>
+    <Row><DropdownItem
+      label="Waystone / rune check hotkey"
+      layout="below"
+      disabled={!!busy}
+      selectedOption={runeHotkey}
+      rgOptions={RUNE_HOTKEY_OPTIONS}
+      onChange={({data:rk})=>{
+        if(rk===hotkey){
+          setHotkeyNote(`${rk} is already the price-check hotkey. Pick another key.`);
+          return;
+        }
+        setHotkeyNote("");
+        setRuneHotkey(rk);
+        localStorage.setItem(runeHotkeyKey,rk);
+        void setRuneHotkeyBackend(rk);
+      }}
+    /></Row>
+    {hotkeyNote && <Row><div style={{fontSize:12,color:"#ffd487"}}>{hotkeyNote}</div></Row>}
     <Row><div style={{fontSize:12,lineHeight:1.5,color:"#b0c7d5"}}>
-      {hotkey}: price check. F10: Expedition Runeshape values, or the Waystone danger check when you hover a Waystone (dangerous mods are marked red/orange on the tooltip).
+      {hotkey}: price check. {runeHotkey}: Expedition Runeshape values, or the Waystone danger check when you hover a Waystone (dangerous mods are marked red/orange on the tooltip).
     </div></Row>
-    <WaystoneDangerSettings/>
+    <WaystoneDangerSettings hotkey={runeHotkey}/>
     {status?.last && <Row><div style={{fontSize:13,lineHeight:1.6}}>
       <div>{status.last}</div>
       {status.history.map((r,i)=><div key={i} style={{color:r.best?"#ffd487":"#78decc"}}>{r.stack}× {r.name} · {r.coin?<Amount coin={r.coin} amount={r.price.split(" ")[0]} size={18}/>:r.price}</div>)}
@@ -1573,8 +1600,8 @@ export default definePlugin(()=>{
   // Hotkey pressed while an overlay is open: the backend asks us to close the price-check modal.
   const closer=addEventListener("close_overlay",()=>{closePriceOverlay()});
   void settings(getStored(modeKey,"DeckQuote.runeshape")==="true");
-  void setHotkeyBackend(getHotkey());
-  void setRuneHotkeyBackend(getRuneHotkey());
+  // Send the Waystone / rune key first so a price-check key saved as F10 is not refused as a conflict.
+  void setRuneHotkeyBackend(getRuneHotkey()).then(()=>setHotkeyBackend(getHotkey())).catch(()=>{});
   void setWaystoneOff(dangerOff());
   return {
     onDismount:()=>{

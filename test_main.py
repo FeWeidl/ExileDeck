@@ -1,3 +1,6 @@
+import asyncio
+import os
+import inspect
 import unittest, time, types
 from unittest.mock import patch
 import main
@@ -1594,3 +1597,47 @@ class Shield400AndWaystoneDispatchTests(unittest.TestCase):
         finally:
             main._KNOWN_TYPES_CACHE = [0.0, set()]
             main._KNOWN_UNIQUES_CACHE = [0.0, {}]
+
+
+class ConfigurableRuneHotkeyTests(unittest.TestCase):
+    def setUp(self):
+        self.saved = (main.active_hotkey, main.active_rune_hotkey)
+        main.active_hotkey, main.active_rune_hotkey = 'F9', 'F10'
+
+    def tearDown(self):
+        main.active_hotkey, main.active_rune_hotkey = self.saved
+
+    def test_default_is_f10(self):
+        self.assertEqual(asyncio.run(main.Plugin().get_hotkeys()), {'price': 'F9', 'rune': 'F10'})
+
+    def test_rune_hotkey_changes_and_takes_effect_on_next_poll(self):
+        p = main.Plugin()
+        self.assertEqual(asyncio.run(p.set_rune_hotkey('F7')), 'F7')
+        self.assertEqual(main.active_rune_hotkey, 'F7')
+        # The key listener re-binds whenever the configured key differs from the bound one.
+        self.assertIn("if self.bound_rune!=active_rune_hotkey:", inspect.getsource(main.Hotkey.sync_key))
+
+    def test_rune_hotkey_cannot_equal_price_hotkey(self):
+        p = main.Plugin()
+        self.assertEqual(asyncio.run(p.set_rune_hotkey('F9')), 'F10')
+        self.assertEqual(main.active_rune_hotkey, 'F10')
+
+    def test_price_hotkey_cannot_equal_rune_hotkey(self):
+        p = main.Plugin()
+        asyncio.run(p.set_rune_hotkey('F11'))
+        self.assertEqual(asyncio.run(p.set_hotkey('F11')), 'F9')
+        self.assertEqual(main.active_hotkey, 'F9')
+
+    def test_invalid_or_off_values_are_ignored(self):
+        p = main.Plugin()
+        for bad in ('Off', 'F5', '', None, 10):
+            self.assertEqual(asyncio.run(p.set_rune_hotkey(bad)), 'F10')
+
+    def test_side_panel_has_rune_hotkey_picker_with_conflict_check(self):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'src', 'index.tsx'), encoding='utf-8') as f:
+            src = f.read()
+        self.assertIn('label="Waystone / rune check hotkey"', src)
+        self.assertIn('localStorage.setItem(runeHotkeyKey,rk)', src)
+        self.assertIn('void setRuneHotkeyBackend(rk)', src)
+        self.assertIn('if(rk===hotkey)', src)
+        self.assertIn('if(hk===runeHotkey)', src)

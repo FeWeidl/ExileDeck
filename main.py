@@ -3332,7 +3332,7 @@ class Plugin:
         self.history=[]
         if not rows:
             self.last='No Runeshape list or Waystone found.'
-            self.display([],'F10 · Runeshape / Waystone','No Runeshape list or Waystone found. Hover a Waystone in inventory (not stash) and press F10.',6)
+            self.display([],f'{active_rune_hotkey} · Runeshape / Waystone',f'No Runeshape list or Waystone found. Hover a Waystone in inventory (not stash) and press {active_rune_hotkey}.',6)
             self.end_busy(generation)
             return
         async with lock:
@@ -3349,15 +3349,19 @@ class Plugin:
 
     async def set_hotkey(self,key):
         global active_hotkey
-        if isinstance(key,str) and key in HOTKEYS:
+        # The price check and the Waystone / rune check can never share a key.
+        if isinstance(key,str) and key in HOTKEYS and key!=active_rune_hotkey:
             active_hotkey=key
         return active_hotkey
 
     async def set_rune_hotkey(self,key):
         global active_rune_hotkey
-        if isinstance(key,str) and (key in HOTKEYS or key=='Off'):
+        if isinstance(key,str) and key in HOTKEYS and key!=active_hotkey:
             active_rune_hotkey=key
         return active_rune_hotkey
+
+    async def get_hotkeys(self):
+        return dict(price=active_hotkey, rune=active_rune_hotkey)
 
     async def get_last_error(self):
         return dict(last_error_report) if last_error_report else {}
