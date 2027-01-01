@@ -1645,7 +1645,7 @@ class ConfigurableRuneHotkeyTests(unittest.TestCase):
 
 class ChatCommandTests(unittest.TestCase):
     # US layout: '/' is unshifted, '_' is Shift + '-'.
-    CODES = {0xff0d: 36, 0xffe1: 50, 0xffe3: 37, 0xffe9: 64, 0xffc4: 73, 0xffc6: 75, 0xffc7: 76, ord('_'): 20, ord('/'): 61}
+    CODES = {0xff0d: 36, 0xffe1: 50, 0xffe3: 37, 0xffe9: 64, 0xffc2: 71, 0xffc4: 73, 0xffc6: 75, 0xffc7: 76, ord('_'): 20, ord('/'): 61}
 
     def setUp(self):
         self.saved = (main.active_hotkey, main.active_rune_hotkey, main.active_chat_hotkeys)
@@ -1696,10 +1696,16 @@ class ChatCommandTests(unittest.TestCase):
     def test_set_chat_hotkeys_keeps_only_known_commands_and_free_keys(self):
         p = main.Plugin()
         got = asyncio.run(p.set_chat_hotkeys({
-            '/hideout': 'F7', '/exit': 'F7', '/leave': 'F9', '/guild': 'F10', '/remaining': 'F5', 'hello': 'F8'}))
+            '/hideout': 'F7', '/exit': 'F7', '/leave': 'F9', '/guild': 'F10', '/remaining': 'F4', 'hello': 'F8'}))
         self.assertEqual(got, {'/hideout': 'F7'})
         for bad in (None, [], 'F7', {'/hideout': None}, {'/hideout': ['F7']}):
             self.assertEqual(asyncio.run(p.set_chat_hotkeys(bad)), {})
+
+    def test_f5_is_available_for_chat_commands(self):
+        self.assertEqual(asyncio.run(main.Plugin().set_chat_hotkeys({'/hideout': 'F5'})), {'/hideout': 'F5'})
+        screen = self.screen()
+        screen.held = {71}
+        self.assertEqual(screen.poll(), '/hideout')
 
     def test_other_hotkeys_cannot_take_a_chat_key(self):
         p = main.Plugin()
@@ -1787,4 +1793,6 @@ class ChatCommandTests(unittest.TestCase):
             src = f.read()
         for command in main.CHAT_COMMANDS:
             self.assertIn(f'["{command}",', src)
+        for key in main.CHAT_HOTKEYS:
+            self.assertRegex(src, rf'CHAT_HOTKEY_OPTIONS=.*"{key}"')
         self.assertIn('void setChatHotkeysBackend(', src)

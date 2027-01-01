@@ -527,6 +527,7 @@ HOTKEYS = {
 }
 active_hotkey = 'F9'
 active_rune_hotkey = 'F10'
+CHAT_HOTKEYS = {'F5': 0xffc2, **HOTKEYS}
 # GGG's macro rules allow one fixed action per manual key press; a single chat command counts as one.
 # https://www.pathofexile.com/developer/docs/index#policy
 CHAT_COMMANDS = ('/hideout', '/exit', '/leave', '/guild', '/remaining', '/reset_xp')
@@ -759,7 +760,7 @@ class Hotkey:
             self.rune_down=False
         if self.bound_chat!=active_chat_hotkeys:
             self.bound_chat=dict(active_chat_hotkeys)
-            codes={cmd:self.x.XKeysymToKeycode(self.d,HOTKEYS[key]) for cmd,key in self.bound_chat.items()}
+            codes={cmd:self.x.XKeysymToKeycode(self.d,CHAT_HOTKEYS[key]) for cmd,key in self.bound_chat.items()}
             self.chat_keys={cmd:code for cmd,code in codes.items() if code}
             self.chat_down=set()
 
@@ -3456,7 +3457,7 @@ class Plugin:
         accepted={}
         for command in CHAT_COMMANDS:
             key=keys.get(command) if isinstance(keys,dict) else None
-            if isinstance(key,str) and key in HOTKEYS and key not in (active_hotkey,active_rune_hotkey,*accepted.values()):
+            if isinstance(key,str) and key in CHAT_HOTKEYS and key not in (active_hotkey,active_rune_hotkey,*accepted.values()):
                 accepted[command]=key
         active_chat_hotkeys=accepted
         return dict(accepted)

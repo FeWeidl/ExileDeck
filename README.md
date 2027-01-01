@@ -58,7 +58,7 @@ Hover an item in Path of Exile 2 and press your **`F9`** grip button:
 - Choose which mods count as dangerous in **… → Decky → ExileDeck → Edit Waystone danger mods** (all on by default).
 
 ### Chat commands
-Bind `/hideout`, `/exit`, `/leave`, `/guild`, `/remaining` or `/reset_xp` to a free key (`F6`–`F11`) in **… → Decky → ExileDeck → Edit chat command hotkeys**, then map a grip button to that key in Steam Input. All commands are off by default.
+Bind `/hideout`, `/exit`, `/leave`, `/guild`, `/remaining` or `/reset_xp` to a free key (`F5`–`F11`) in **… → Decky → ExileDeck → Edit chat command hotkeys**, then map a grip button to that key in Steam Input. All commands are off by default.
 - One press opens the chat, types the command and sends it. Each press sends exactly one command, in line with GGG's [macro rules](https://www.pathofexile.com/developer/docs/index#policy).
 - Nothing is sent while the price-check window is open, a check is loading or the game is not focused.
 

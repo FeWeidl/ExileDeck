@@ -125,7 +125,7 @@ const CHAT_COMMANDS:[string,string][]=[
   ["/reset_xp","Reset the experience per hour counter"],
 ];
 
-const CHAT_HOTKEY_OPTIONS=[{label:"Off",data:""},...["F6","F7","F8","F9","F10","F11"].map(k=>({label:k,data:k}))];
+const CHAT_HOTKEY_OPTIONS=[{label:"Off",data:""},...["F5","F6","F7","F8","F9","F10","F11"].map(k=>({label:k,data:k}))];
 
 let activeFrame=0;
 let activeModal:{Close:()=>void}|null=null;
