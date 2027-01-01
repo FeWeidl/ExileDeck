@@ -40,6 +40,7 @@ Hover an item in Path of Exile 2 and press your **`F9`** grip button:
 - **A on a Listing**: Inspect that listed item's full mods & tiers.
 - **A on a Modifier**: Toggle the modifier ON/OFF.
 - **`−` / `+`**: Adjust a modifier's minimum roll.
+- **`Any` / `Fractured`** (only on a selected fractured modifier): `Any` also finds items where the modifier is not fractured; `Fractured` finds only items where it is. Applies with the next **Search**.
 - **Default minimum**: on rare and magic items the search starts at the lower end of each modifier's tier, e.g. `45(41-45)%` searches for 41 or higher, and fixed values are searched exactly. In wide tiers it never goes below 80% of the roll, e.g. `150(100-150)` searches for 120 or higher. Pseudo totals add up the lower ends of their sources; item properties use 80%. The `Roll` chip switches to a percentage of the roll instead. If the minimum is too strict, lower single modifiers with **`−`** and search again. To always start at 80%, turn off **… → Decky → ExileDeck → Edit price check settings → Start at tier minimum**.
 - **Top Chips**: Quick-toggle `Auto`, `All Mods`, `Clear`, `Min %`, `Any Class / Exact Base`, `iLvl`, `Corrupted`, `Instant / All Sellers`, then hit **Search**.
 - **Instant buyout only**: price checks ignore in-person listings, which are often price fixers. To include them (and offline sellers when nothing else is found), turn off **… → Decky → ExileDeck → Edit price check settings → Instant buyout only**.
