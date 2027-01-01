@@ -2225,6 +2225,8 @@ def property_filters(item, raw, item_class):
                           default=item['rarity'] != 'Rare', current=quality, potential=quality, scales=False,
                           exact=True, exceptional=True))
     item['quality_potential'] = bool(q20 and any(p.get('scales') and p['potential'] != p['current'] for p in out))
+    from empty_sockets import add_runes
+    add_runes(item, raw, out)
     return out
 
 
@@ -3132,7 +3134,7 @@ def format_extra_bound(e, minimum, opts):
             name = e['label'].split(':')[0]
             text = f"{name}: {roll}"
             if opts.get('potential_quality', True) and e.get('scales') and roll != e.get('current'):
-                text += ' (at 20% quality)'
+                text += f" ({e.get('potential_note', 'at 20% quality')})"
     return text if minimum is None else f"{text} · ≥ {minimum}"
 
 
