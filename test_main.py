@@ -622,7 +622,6 @@ class FeedbackTests(_NoLiveItems):
 class OpenAffixTests(_NoLiveItems):
     PREFIX = 'pseudo.pseudo_number_of_empty_prefix_mods'
     SUFFIX = 'pseudo.pseudo_number_of_empty_suffix_mods'
-    ANY = 'pseudo.pseudo_number_of_empty_affix_mods'
     P = '{ Prefix Modifier "Hale" (Tier: 5) }\n+80(70-84) to maximum Life\n'
     S = '{ Suffix Modifier "of the Whelpling" (Tier: 8) }\n+25(20-29)% to Fire Resistance\n'
 
@@ -644,10 +643,10 @@ class OpenAffixTests(_NoLiveItems):
             res = main.price(item, 'Standard', selected, auto=auto)
         return res, req.call_args_list[0].args[1]['query']['stats'][0]['filters']
 
-    def test_picks_the_filter_for_the_open_side(self):
+    def test_one_row_per_open_side(self):
         self.assertEqual(self.open_rows(self.raw(self.P * 2 + self.S * 3)), {self.PREFIX: 1})
         self.assertEqual(self.open_rows(self.raw(self.P * 3 + self.S)), {self.SUFFIX: 2})
-        self.assertEqual(self.open_rows(self.raw(self.P * 2 + self.S)), {self.ANY: 3})
+        self.assertEqual(self.open_rows(self.raw(self.P + self.S * 2)), {self.PREFIX: 2, self.SUFFIX: 1})
         self.assertEqual(self.open_rows(self.raw(self.P * 3 + self.S * 3)), {})
 
     def test_maximum_depends_on_rarity_and_class(self):
@@ -690,6 +689,13 @@ class OpenAffixTests(_NoLiveItems):
         self.assertIn('Empty Suffix Modifiers: 2 · ≥ 2', res['details'])
         _, filters = self.query(raw, dict(mods=[], props={self.SUFFIX: 1}))
         self.assertEqual(filters, [{'id': self.SUFFIX, 'value': {'min': 1}}])
+
+    def test_both_sides_are_searched_separately_or_together(self):
+        raw = self.raw(self.P + self.S * 2)
+        _, filters = self.query(raw, dict(mods=[], props={self.PREFIX: None}))
+        self.assertEqual(filters, [{'id': self.PREFIX, 'value': {'min': 2}}])
+        _, filters = self.query(raw, dict(mods=[], props={self.PREFIX: None, self.SUFFIX: None}))
+        self.assertEqual(filters, [{'id': self.PREFIX, 'value': {'min': 2}}, {'id': self.SUFFIX, 'value': {'min': 1}}])
 
 
 class IdleMemoryTests(unittest.TestCase):
