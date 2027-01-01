@@ -1763,7 +1763,6 @@ PSEUDO_IDS = {
 EMPTY_AFFIX_IDS = {
     'prefix': 'pseudo.pseudo_number_of_empty_prefix_mods',
     'suffix': 'pseudo.pseudo_number_of_empty_suffix_mods',
-    'any': 'pseudo.pseudo_number_of_empty_affix_mods',
 }
 EQUIP_IDS = {
     'ar': 'equipment.ar', 'ev': 'equipment.ev', 'es': 'equipment.es',
@@ -2049,8 +2048,8 @@ _AFFIX_HEADER_RE = re.compile(r'^\s*\{[^"}]*\b(Prefix|Suffix) Modifier\b', re.M)
 _AFFIX_ALLOWED_RE = re.compile(r'^\s*([-+]\d+)(?:\([^)]*\))? (Prefix|Suffix) Modifiers? allowed\b', re.M)
 
 
-def empty_affix_filter(item, raw):
-    """Optional row for the open prefix/suffix slots of a rare or magic item that can still be modified."""
+def empty_affix_filters(item, raw):
+    """Optional rows for the open prefix and suffix slots of a rare or magic item that can still be modified."""
     used = [m.lower() for m in _AFFIX_HEADER_RE.findall(raw)]
     if item['rarity'] not in ('Rare', 'Magic') or not item.get('modifiable') or not used:
         return []
@@ -2063,17 +2062,11 @@ def empty_affix_filter(item, raw):
     slots = {'prefix': base, 'suffix': base}
     for change, side in _AFFIX_ALLOWED_RE.findall(raw):
         slots[side.lower()] += int(change)
-    free = {side: max(0, top - used.count(side)) for side, top in slots.items()}
-    if free['prefix'] and free['suffix']:
-        key, name, count = 'any', 'Empty Modifiers', free['prefix'] + free['suffix']
-    elif free['prefix']:
-        key, name, count = 'prefix', 'Empty Prefix Modifiers', free['prefix']
-    elif free['suffix']:
-        key, name, count = 'suffix', 'Empty Suffix Modifiers', free['suffix']
-    else:
-        return []
+    free = {side: top - used.count(side) for side, top in slots.items()}
     # A 'property' although the id is a pseudo stat: it replaces no mods, so it stays with individual mods.
-    return [_extra(f'{name}: {count}', EMPTY_AFFIX_IDS[key], count, 'property', current=count, exact=True, min=count)]
+    return [_extra(f'Empty {side.title()} Modifiers: {count}', EMPTY_AFFIX_IDS[side], count, 'property',
+                   current=count, exact=True, min=count)
+            for side, count in free.items() if count > 0]
 
 
 def unique_range_min(roll, lo, hi, percent):
@@ -2350,7 +2343,7 @@ def parse(raw):
         extras = ([] if unidentified_unique else pseudo_mods(item['mods'], allow_single=rarity in ('Rare', 'Magic'))) + property_filters(item, raw, item_class)
         if has_tier_min(item):
             add_pseudo_tier_min(extras, item['mods'])
-        extras += empty_affix_filter(item, raw)
+        extras += empty_affix_filters(item, raw)
         if extras:
             item['extras'] = extras
     raise_tier_min(item)  # after the pseudo totals, which add up the plain lower ends
