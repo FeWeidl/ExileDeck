@@ -1650,6 +1650,11 @@ PSEUDO_IDS = {
     'life': 'pseudo.pseudo_total_life',
     'mana': 'pseudo.pseudo_total_mana',
 }
+EMPTY_AFFIX_IDS = {
+    'prefix': 'pseudo.pseudo_number_of_empty_prefix_mods',
+    'suffix': 'pseudo.pseudo_number_of_empty_suffix_mods',
+    'any': 'pseudo.pseudo_number_of_empty_affix_mods',
+}
 EQUIP_IDS = {
     'ar': 'equipment.ar', 'ev': 'equipment.ev', 'es': 'equipment.es',
     'dps': 'equipment.dps', 'pdps': 'equipment.pdps', 'edps': 'equipment.edps',
@@ -1903,6 +1908,37 @@ def property_filters(item, raw, item_class):
             item['potential_sockets'] = potential
     item['quality_potential'] = bool(q20 and any(p.get('scales') and p['potential'] != p['current'] for p in out))
     return out
+
+
+# One header per affix, also for hybrid, desecrated, fractured, crafted and unrevealed ones.
+_AFFIX_HEADER_RE = re.compile(r'^\s*\{[^"}]*\b(Prefix|Suffix) Modifier\b', re.M)
+_AFFIX_ALLOWED_RE = re.compile(r'^\s*([-+]\d+)(?:\([^)]*\))? (Prefix|Suffix) Modifiers? allowed\b', re.M)
+
+
+def empty_affix_filter(item, raw):
+    """Optional row for the open prefix/suffix slots of a rare or magic item that can still be modified."""
+    used = [m.lower() for m in _AFFIX_HEADER_RE.findall(raw)]
+    if item['rarity'] not in ('Rare', 'Magic') or not item.get('modifiable') or not used:
+        return []
+    if item['rarity'] == 'Magic':
+        base = 1
+    else:
+        base = 2 if item.get('category') in ('jewel', 'map.tablet') else 3
+    slots = {'prefix': base, 'suffix': base}
+    for change, side in _AFFIX_ALLOWED_RE.findall(raw):
+        slots[side.lower()] += int(change)
+    free = {side: max(0, top - used.count(side)) for side, top in slots.items()}
+    if free['prefix'] and free['suffix']:
+        key, name, count = 'any', 'Empty Modifiers', free['prefix'] + free['suffix']
+    elif free['prefix']:
+        key, name, count = 'prefix', 'Empty Prefix Modifiers', free['prefix']
+    elif free['suffix']:
+        key, name, count = 'suffix', 'Empty Suffix Modifiers', free['suffix']
+    else:
+        return []
+    # A 'property' although the id is a pseudo stat: it replaces no mods, so it stays with individual mods.
+    return [_extra(f'{name}: {count}', EMPTY_AFFIX_IDS[key], count, 'property', current=count, exact=True, min=count)]
+
 
 def unique_range_min(roll, lo, hi, percent):
     """Default minimum for a variable unique roll: Min % of the roll's position inside its range."""
@@ -2171,6 +2207,7 @@ def parse(raw):
     if rarity in ('Rare', 'Magic', 'Unique', 'Normal') and item_class:
         item['item_class'] = item_class
         extras = ([] if unidentified_unique else pseudo_mods(item['mods'], allow_single=rarity in ('Rare', 'Magic'))) + property_filters(item, raw, item_class)
+        extras += empty_affix_filter(item, raw)
         if extras:
             item['extras'] = extras
     return item
@@ -2368,7 +2405,7 @@ def extra_bounds(item, opts, auto, percent):
         roll = extra_roll(e, opts)
         if custom is not None and not auto:
             out[ident] = custom
-        elif e['id'] == EQUIP_IDS['sockets']:
+        elif e['id'] == EQUIP_IDS['sockets'] or e.get('exact'):
             out[ident] = roll
         elif percent == 80 and roll == e.get('roll'):
             out[ident] = e['min']
