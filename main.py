@@ -2534,6 +2534,8 @@ def summarize_listed_item(it):
         out['ilvl'] = it['ilvl']
     if it.get('corrupted'):
         out['corrupted'] = True
+    if it.get('sockets'):
+        out['sockets'] = len(it['sockets'])
     if props:
         out['props'] = props
     implicits = [s for s in (_format_trade_mod(m) for m in (it.get('implicitMods') or [])) if s][:3]

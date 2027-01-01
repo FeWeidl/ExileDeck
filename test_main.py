@@ -686,6 +686,14 @@ class ExceptionalItemTests(_NoLiveItems):
         self.assertEqual(corrupted['sockets'], {'min': 2})
         self.assertIsNone(corrupted['corrupted'])
 
+    def test_listing_shows_its_socket_count(self):
+        # Shape of a fetched listing; filled sockets name their augment type.
+        item = {'baseType': 'Arcane Raiment', 'sockets': [
+            {'group': 0, 'type': 'rune'}, {'group': 1, 'type': 'rune', 'item': 'rune'}, {'group': 2, 'type': 'rune'}]}
+        self.assertEqual(main.summarize_listed_item(item)['sockets'], 3)
+        for sockets in ([], None):
+            self.assertNotIn('sockets', main.summarize_listed_item({'baseType': 'Gold Ring', 'sockets': sockets}))
+
     def test_unique_socket_counts_and_jewellery_are_not_exceptional(self):
         cases = (
             'Item Class: Body Armours\nRarity: Unique\nMorior Invictus\nGrand Regalia\n--------\nSockets: S S S S\n',

@@ -34,6 +34,7 @@ type Listing=Coin & {
   base?:string,
   ilvl?:number,
   corrupted?:boolean,
+  sockets?:number,
   props?:string[],
   implicits?:string[],
   runes?:string[],
@@ -927,6 +928,7 @@ function PriceOverlayModal({
               <div style={{fontSize:10,color:"#9bb4c4",marginBottom:3}}>
                 {l.base && l.base!==l.item_name ? l.base : ""}
                 {l.ilvl ? `${l.base && l.base!==l.item_name ? " · " : ""}iLvl ${l.ilvl}` : ""}
+                {l.sockets ? ` · ${l.sockets} ${l.sockets===1?"socket":"sockets"}` : ""}
                 {l.corrupted ? " · CORRUPTED" : ""}
                 {l.age ? ` · ${l.age} ago` : ""}
               </div>
@@ -964,6 +966,7 @@ function PriceOverlayModal({
                     <span style={{fontWeight:700}}>{l.amount}</span>
                     <CoinIcon coin={l} size={15}/>
                     {l.age && <span style={{color:"#9ab4c4",fontSize:10.5}}>{l.age}</span>}
+                    {!!l.sockets && result.bounds?.[SOCKET_ID]!==undefined && <span style={{color:"#78decc",fontSize:10.5}}>{l.sockets}S</span>}
                     {(l.count??1)>1 && <span style={{color:"#ffd487",fontSize:10.5,fontWeight:700}}>×{l.count}</span>}
                   </span>
                   <span style={{fontSize:10.5,color:selected?"#ffce6b":"#9ab4c4",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>
