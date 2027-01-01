@@ -1195,6 +1195,23 @@ class TierMinimumTests(_NoLiveItems):
         self.assertEqual([s[2] for s in steps], ['2 mods · Tier min', '2 mods · 80%', '1 mod · 60%'])
         self.assertEqual([s[3]['percent'] for s in steps], ['tier', 80, 60])
 
+    def test_auto_tier_start_can_be_switched_off(self):
+        item = self.parse('{ Prefix Modifier "Vigorous" (Tier: 2) }\n+120(110-129) to maximum Life\n')
+        steps = list(main.plans(item, dict(mods=[], tier_default=False), True))
+        self.assertEqual(steps[0][1], {'life': 96})
+        self.assertEqual([s[3]['percent'] for s in steps], [80, 0])
+        # The setting only changes where Auto starts; the tier stays available as a manual choice.
+        manual = dict(mods=['life'], percent='tier', tier_default=False)
+        self.assertEqual(next(main.plans(item, manual, False))[1], {'life': 110})
+        self.assertEqual(next(main.plans(item, dict(mods=[], tier_default=True), True))[1], {'life': 110})
+
+    def test_side_panel_saves_tier_default(self):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'src', 'index.tsx'), encoding='utf-8') as f:
+            src = f.read()
+        self.assertIn('label="Start at tier minimum"', src)
+        self.assertIn('localStorage.setItem(tierDefaultKey,String(v))', src)
+        self.assertEqual(src.count('query("auto"'), src.count('tier_default:tierDefault()'))
+
     def test_manual_tier_option(self):
         item = self.parse('{ Prefix Modifier "Vigorous" (Tier: 2) }\n+120(110-129) to maximum Life\n')
         for percent, minimum in (('tier', 110), (90, 108), ('bogus', 96)):

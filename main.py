@@ -2343,6 +2343,7 @@ def parse_options(selected):
             custom_mins=custom_mins,
             unique=selected.get('unique') if isinstance(selected.get('unique'), str) else None,
             percent=percent if percent == 'tier' else int(percent),
+            tier_default=selected.get('tier_default') is not False,
             match_base=selected.get('match_base'),
             use_ilvl=bool(selected.get('use_ilvl', False)),
             corrupted=corrupted,
@@ -2358,6 +2359,7 @@ def parse_options(selected):
         custom_mins=None,
         unique=None,
         percent=80,
+        tier_default=True,
         match_base=None,
         use_ilvl=False,
         corrupted='any',
@@ -2431,7 +2433,7 @@ def plans(item, selected, auto):
             mods = []
         candidates = []
         if is_rare_or_magic and mods:
-            if has_tier_min(item):
+            if opts['tier_default'] and has_tier_min(item):
                 candidates.append((mods, 'tier', 'available'))
             candidates.append((mods, 80, 'available'))
             if len(mods) > 1:
