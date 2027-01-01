@@ -984,7 +984,7 @@ function PriceOverlayModal({
           flex:"0 0 42%",
           background:"#122431",
           borderRadius:6,
-          padding:"7px 9px",
+          padding:"5px 9px",
           border:"1px solid #243b49",
           boxSizing:"border-box",
           maxHeight:"100%",
@@ -993,10 +993,12 @@ function PriceOverlayModal({
           {dirty && <div style={{background:"#3b2f12",color:"#ffd487",padding:"3px 7px",borderRadius:4,fontSize:11,fontWeight:600,marginBottom:5}}>
             Filters changed — press Search
           </div>}
-          {result.sample!==undefined && <div style={{background:"#1b3342",padding:"5px 7px",borderRadius:4,marginBottom:5,fontSize:11.5}}>
+          {result.sample!==undefined && <div style={{background:"#1b3342",padding:"4px 7px",borderRadius:4,marginBottom:3,fontSize:11.5,display:"flex",alignItems:"baseline",gap:8}}>
+            <div style={{flex:1,minWidth:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>
             <b>{result.total==null?"Matches unknown":result.total+(result.total==="1"?" match":" matches")}</b>
             {result.scope && <span style={{color:"#b0c7d5"}}> · {result.scope}</span>}
-            <div style={{color:result.sample<3?"#ffd487":"#78decc",fontSize:10.5}}>
+            </div>
+            <div style={{flexShrink:0,color:result.sample<3?"#ffd487":"#78decc",fontSize:10.5}}>
               {result.sample} {result.sample===1?"price":"prices"} used
               {result.checkedAt ? " · "+result.checkedAt : ""}
             </div>
@@ -1004,9 +1006,9 @@ function PriceOverlayModal({
           {result.error && <div style={{color:"#ffd487",fontSize:12,marginBottom:5}}>{result.error}</div>}          {result.price_fixed && <div style={{background:"#3b1d1d",color:"#ff9b8f",padding:"4px 7px",borderRadius:4,fontSize:11,fontWeight:600,marginBottom:5}}>
             Likely price fixed · most listings use unusual currencies
           </div>}
-          {result.quotes?.map(q=><div key={q.name} style={{padding:"4px 0",borderBottom:"1px solid #294150",fontSize:16}}>
+          {result.quotes?.map(q=><div key={q.name} style={{display:"flex",flexWrap:"wrap",alignItems:"center",justifyContent:"space-between",columnGap:8,padding:"2px 0",borderBottom:"1px solid #294150",fontSize:16}}>
             <Amount coin={q} amount={q.amount} size={22}/>
-            {q.count!==undefined && <div style={{fontSize:10.5,color:"#a8c0cf",marginTop:1}}>
+            {q.count!==undefined && <div style={{fontSize:10.5,color:"#a8c0cf"}}>
               {q.low===q.high?"Ask "+q.low:"Range "+q.low+"–"+q.high} · {q.count} {q.count===1?"listing":"listings"}
             </div>}
           </div>)}
@@ -1043,11 +1045,11 @@ function PriceOverlayModal({
               {l.explicits?.map((m,idx)=><div key={"exp"+idx} style={{color:"#a8ccf0"}}>{m}</div>)}
             </div>;
           })()}
-          {!!result.listings?.length && <div style={{marginTop:6}}>
-            <div style={{fontSize:10,letterSpacing:.6,color:"#8fa9ba",marginBottom:3}}>
+          {!!result.listings?.length && <div style={{marginTop:4}}>
+            <div style={{fontSize:10,letterSpacing:.6,color:"#8fa9ba",marginBottom:2}}>
               LISTINGS <span style={{color:"#64d5bd"}}>(A: inspect · →: mods)</span>
             </div>
-            <div style={{display:"flex",flexDirection:"column",gap:3,padding:"1px 0"}}>
+            <div style={{display:"flex",flexDirection:"column",gap:2,padding:"1px 0"}}>
               {result.listings.slice(0,10).map((l,i)=>{
                 const selected=inspectIdx===i;
                 const label=l.base || l.item_name || "";
@@ -1057,7 +1059,7 @@ function PriceOverlayModal({
                   onClick={()=>setInspectIdx(selected?null:i)}
                   style={{
                     display:"flex",alignItems:"center",justifyContent:"space-between",gap:6,
-                    width:"100%",padding:"3px 7px",minWidth:0,borderRadius:4,fontSize:11.5,lineHeight:"15px",
+                    width:"100%",padding:"2px 7px",minWidth:0,borderRadius:4,fontSize:11.5,lineHeight:"15px",
                     background:selected?"#234d5b":"#1a303e",
                     color:"#edf5fa",
                     border:selected?"1px solid #ffce6b":"1px solid #2b4554",
@@ -1076,7 +1078,7 @@ function PriceOverlayModal({
               })}
             </div>
           </div>}
-          {result.match && <div style={{marginTop:6,fontSize:11,fontWeight:600,color:/Base only|Offline/.test(result.match)?"#ffd487":"#78decc"}}>
+          {result.match && <div style={{marginTop:3,fontSize:11,fontWeight:600,color:/Base only|Offline/.test(result.match)?"#ffd487":"#78decc"}}>
             {result.automatic?"Auto":"Manual"} · {result.match}{(result.attempts||0)>1?" · Step "+result.attempts:""}
           </div>}
         </Focusable>
