@@ -1186,8 +1186,6 @@ class TierMinimumTests(_NoLiveItems):
         self.assertEqual(self.tier_mins(item), {'life': 120, 'phys': main.range_query_min(54, 94, 80)})
         # The shown range is the scaled roll then, not the tier's lower ends.
         self.assertIn('min 43 to 75 (avg', main.format_mod_bound(phys, phys['tier_min']))
-        # The 80% fallback would be the same search, so it is not repeated.
-        self.assertEqual([s[3]['percent'] for s in main.plans(item, [], True)], ['tier', 60])
 
     def test_pseudo_total_never_goes_below_80_percent(self):
         item = self.parse('{ Suffix Modifier "of Flames" (Tier: 4) }\n+15(11-15)% to Fire Resistance\n'
@@ -1209,13 +1207,15 @@ class TierMinimumTests(_NoLiveItems):
         bounds = next(main.plans(item, [], True))[1]
         self.assertEqual(bounds[pseudo['id']], 62)
 
-    def test_auto_starts_at_tier_then_falls_back_to_percent(self):
+    def test_auto_tier_minimum_adds_no_search(self):
         item = self.parse('{ Prefix Modifier "Vigorous" (Tier: 2) }\n+120(110-129) to maximum Life\n'
                           '{ Prefix Modifier "Fast" (Tier: 1) }\n35% increased Movement Speed\n')
         steps = list(main.plans(item, [], True))
-        self.assertEqual([s[1] for s in steps], [{'ms': 35, 'life': 110}, {'ms': 28, 'life': 96}, {'ms': 21}])
-        self.assertEqual([s[2] for s in steps], ['2 mods · Tier min', '2 mods · 80%', '1 mod · 60%'])
-        self.assertEqual([s[3]['percent'] for s in steps], ['tier', 80, 60])
+        self.assertEqual([s[1] for s in steps], [{'ms': 35, 'life': 110}, {'ms': 21}])
+        self.assertEqual([s[2] for s in steps], ['2 mods · Tier min', '1 mod · 60%'])
+        self.assertEqual([s[3]['percent'] for s in steps], ['tier', 60])
+        switched_off = list(main.plans(item, dict(mods=[], tier_default=False), True))
+        self.assertEqual(len(steps), len(switched_off))
 
     def test_auto_tier_start_can_be_switched_off(self):
         item = self.parse('{ Prefix Modifier "Vigorous" (Tier: 2) }\n+120(110-129) to maximum Life\n')
