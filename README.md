@@ -52,6 +52,7 @@ Hover an item in Path of Exile 2 and press your **`F9`** grip button:
 - **Empty prefix / suffix modifiers**: rare and magic items that can still be modified show their open prefix and suffix slots as separate filters (off by default), because an open slot can still be crafted. Turn on both to require both. Not shown for Waystones. Needs the advanced item info that the hotkey copies.
 - **Same modifier on several affixes**: the rolls are added up, as on the trade site, and searched as one modifier, e.g. `251% increased Physical Damage (173 + 78)`.
 - **Likely price fixed**: a warning appears when most of the lowest listings are priced in unusual currencies. Listings from the same seller at the same price are merged into one row with a `×N` count.
+- **Trade limits**: the trade site allows only a few searches per IP address, currently 30 in 5 minutes and 300 in 6 hours. `ExileDeck pause` means the plugin waits before the limit is reached; `Trade site lock` means the site refuses searches. Both show how long it takes.
 
 *(Currency items show instant per-unit `poe.ninja` quotes. For a stack, the quote card also shows the value of the stack you hold (`Stack Size: x/y`) and of a full stack. Hotkey can be changed in ExileDeck settings.)*
 
