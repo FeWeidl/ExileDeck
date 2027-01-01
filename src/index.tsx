@@ -789,8 +789,8 @@ function PriceOverlayModal({
         >
           {activeIds.length===item.mods.length?"None":"All"}
         </DialogButton>}
-        <TradeLinkButton search={result.search} onOpenBrowser={closePriceOverlay} disabled={busy} className="exiledeck-btn exiledeck-chip" style={chipStyle(false)}/>
         <DialogButton className="exiledeck-btn exiledeck-chip" onClick={closeModal} style={chipStyle(false)}>✕ B</DialogButton>
+        <TradeLinkButton search={result.search} onOpenBrowser={closePriceOverlay} disabled={busy} className="exiledeck-btn exiledeck-chip" style={{...chipStyle(false),marginLeft:"auto"}}/>
       </Focusable>
 
       {/* Compact Filter Chips */}

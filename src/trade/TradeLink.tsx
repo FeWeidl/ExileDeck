@@ -1,5 +1,6 @@
 import {DialogButton,DialogButtonPrimary,Focusable,ModalRoot,Navigation,showModal} from "@decky/ui";
 import {QRCodeSVG} from "qrcode.react";
+import {FaExternalLinkAlt} from "react-icons/fa";
 import {TradeSearch,tradeSearchUrl} from "./link";
 
 let activeModal:{Close:()=>void}|null=null;
@@ -40,5 +41,5 @@ export function TradeLinkButton({search,onOpenBrowser,disabled,className,style}:
   return <DialogButton className={className} style={style} disabled={disabled} onClick={()=>{
     closeTradeLink();
     activeModal=showModal(<TradeLinkModal search={search} onOpenBrowser={onOpenBrowser}/>,window);
-  }}>Trade site</DialogButton>;
+  }}><span style={{display:"inline-flex",alignItems:"center",gap:5}}>Trade site<FaExternalLinkAlt size={9}/></span></DialogButton>;
 }
