@@ -619,6 +619,33 @@ class FeedbackTests(_NoLiveItems):
         self.assertNotIn('pseudo.pseudo_total_elemental_resistance', ids)
 
 
+class SpecialModSearchTests(unittest.TestCase):
+    STATS = {'result': [
+        {'id': 'explicit', 'entries': [{'id': 'explicit.life', 'text': '# to maximum Life'},
+                                       {'id': 'explicit.ms', 'text': '#% increased Movement Speed'}]},
+        {'id': 'fractured', 'entries': [{'id': 'fractured.life', 'text': '# to maximum Life'},
+                                        {'id': 'fractured.only', 'text': '#% increased Mana Regeneration Rate'}]},
+        {'id': 'desecrated', 'entries': [{'id': 'desecrated.ms', 'text': '#% increased Movement Speed'}]},
+    ]}
+
+    def mods(self, lines):
+        with patch('main.request', return_value=self.STATS):
+            return main.parse('Rarity: Rare\nStorm Stride\nSekhema Sandals\n--------\n' + lines)['mods']
+
+    def test_fractured_and_desecrated_search_the_normal_modifier(self):
+        # The explicit id also matches fractured and desecrated rolls, not the other way round.
+        mods = self.mods('+113 to maximum Life (fractured)\n30% increased Movement Speed (desecrated)')
+        self.assertEqual([m['id'] for m in mods], ['explicit.life', 'explicit.ms'])
+
+    def test_kind_stays_visible(self):
+        mods = self.mods('+113 to maximum Life (fractured)\n30% increased Movement Speed (desecrated)')
+        self.assertEqual([m['kind'] for m in mods], ['fractured', 'desecrated'])
+
+    def test_modifier_without_a_normal_id_keeps_its_own(self):
+        mods = self.mods('20% increased Mana Regeneration Rate (fractured)')
+        self.assertEqual([(m['id'], m['kind']) for m in mods], [('fractured.only', 'fractured')])
+
+
 class IdleMemoryTests(unittest.TestCase):
     def test_release_after_idle(self):
         main.cache[('u', 'null')] = (1e18, {'result': []})
