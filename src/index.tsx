@@ -806,7 +806,7 @@ function PriceOverlayModal({
   const corruptLabel=corrupted==="any"?"Corrupt: Any":corrupted==="false"?"Clean":"Corrupted";
   const scopePreview=matchBase||!item.category ? item.base : "Any "+(item.category_label||item.base);
 
-  return <ModalRoot closeModal={closeModal} onCancel={closeModal} bAllowFullSize>
+  return <ModalRoot className="exiledeck-modal" modalClassName="exiledeck-modal-area" closeModal={closeModal} onCancel={closeModal} bAllowFullSize>
     <style>{styleCss(overlayStyle())}</style>
     <Focusable className="exiledeck-overlay" flow-children="column" style={{
       background:C.panel,
@@ -814,10 +814,12 @@ function PriceOverlayModal({
       padding:"8px 12px",
       borderRadius:8,
       borderLeft:"4px solid "+C.accentStrong,
-      width:"86vw",
-      maxWidth:820,
+      width:"100%",
       minWidth:0,
       boxSizing:"border-box",
+      display:"flex",
+      flexDirection:"column",
+      maxHeight:"calc(100vh - var(--basicui-header-height, 0px) - var(--gamepadui-current-footer-height, 40px) - 16px)",
     }}>
       {/* Compact Header */}
       <div className="exiledeck-head" style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,marginBottom:4}}>
@@ -945,7 +947,7 @@ function PriceOverlayModal({
       </Focusable>}
 
       {/* Two-Column Content */}
-      <Focusable flow-children="row" style={{display:"flex",gap:10,alignItems:"flex-start"}}>
+      <Focusable flow-children="row" style={{display:"flex",gap:10,alignItems:"flex-start",flex:"0 1 auto",minHeight:0}}>
         {/* Left: Prices, Item Inspector (always visible) & Vertical Selectable Listings */}
         <Focusable className="exiledeck-box" flow-children="column" style={{
           flex:"0 0 42%",
@@ -954,7 +956,7 @@ function PriceOverlayModal({
           padding:"7px 9px",
           border:"1px solid "+C.boxBorder,
           boxSizing:"border-box",
-          maxHeight:420,
+          maxHeight:"100%",
           overflowY:"auto",
         }}>
           {dirty && <div style={{background:C.warnBg,color:C.warn,padding:"3px 7px",borderRadius:4,fontSize:11,fontWeight:600,marginBottom:5}}>
@@ -1049,7 +1051,7 @@ function PriceOverlayModal({
         </Focusable>
 
         {/* Right: Full Interactive Mod Checklist */}
-        <Focusable flow-children="column" style={{flex:1,minWidth:0,maxHeight:420,overflowY:"auto",padding:"2px 4px"}}>
+        <Focusable flow-children="column" style={{flex:1,minWidth:0,maxHeight:"100%",overflowY:"auto",padding:"2px 4px"}}>
           {!!extras.length && <div style={{fontSize:11,color:C.accent,fontWeight:600,marginBottom:4}}>
             PSEUDO &amp; ITEM PROPERTIES ({Object.keys(selectedExtras).length} / {extras.length} ON)
           </div>}

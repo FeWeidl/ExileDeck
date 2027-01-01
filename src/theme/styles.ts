@@ -69,6 +69,15 @@ export const C=Object.fromEntries(
 ) as Colors;
 
 const BASE_CSS=`
+/* Steam draws a 660px dialog frame with its own padding; the overlay replaces it and uses the whole width. */
+.exiledeck-modal-area { padding: 8px !important; }
+.exiledeck-modal {
+  width: 100% !important;
+  max-width: 960px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  background: none !important;
+}
 .exiledeck-btn {
   transition: box-shadow 0.08s ease, border-color 0.08s ease, background 0.08s ease !important;
 }
