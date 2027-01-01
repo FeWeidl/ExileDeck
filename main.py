@@ -1920,6 +1920,8 @@ def empty_affix_filter(item, raw):
     used = [m.lower() for m in _AFFIX_HEADER_RE.findall(raw)]
     if item['rarity'] not in ('Rare', 'Magic') or not item.get('modifiable') or not used:
         return []
+    if item.get('category') == 'map.waystone':
+        return []  # open slots do not matter for a Waystone's price
     if item['rarity'] == 'Magic':
         base = 1
     else:

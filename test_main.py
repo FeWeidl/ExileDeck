@@ -677,6 +677,9 @@ class OpenAffixTests(_NoLiveItems):
         self.assertEqual(self.open_rows(self.raw('+80 to maximum Life\n')), {})
         self.assertEqual(self.open_rows(self.raw(self.P, rarity='Unique')), {})
 
+    def test_no_row_for_waystones(self):
+        self.assertEqual(self.open_rows(self.raw(self.P + self.S, item_class='Waystones')), {})
+
     def test_row_is_optional_and_searches_the_full_count(self):
         raw = self.raw(self.P * 3 + self.S)
         _, filters = self.query(raw, [], auto=True)
