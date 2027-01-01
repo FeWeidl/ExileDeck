@@ -21,7 +21,7 @@ import {useEffect, useState} from "react";
 import {isRangeMod,rangeQueryMin,rangeScaleForMin,nudgeScale,rangeText,scaledRange} from "./ranges";
 import {FaCoins} from "react-icons/fa";
 
-type Mod={id:string,label:string,roll:number|null,min:number|null,kind?:string,tier?:number,affix?:string,lo?:number,hi?:number,variable?:boolean,roll_lo?:number,roll_hi?:number,range_text?:string,tier_min?:number,tier_range?:[number,number]};
+type Mod={id:string,label:string,roll:number|null,min:number|null,kind?:string,tier?:number,tiers?:number[],parts?:string,affix?:string,lo?:number,hi?:number,variable?:boolean,roll_lo?:number,roll_hi?:number,range_text?:string,tier_min?:number,tier_range?:[number,number]};
 /** Minimum setting: a percentage of the roll, or the lower end of the mod's tier (at least 80% of the roll). */
 type Percent=number|"tier";
 type Extra={id:string,label:string,roll:number|null,min:number|null,kind:"pseudo"|"property",sources?:string[],default?:boolean,group?:string,current?:number,potential?:number,scales?:boolean,exact?:boolean,tier_min?:number};
@@ -267,9 +267,13 @@ function canPotentialSockets(item:Gear){return (item.potential_sockets??0)>(item
 
 function modPrefix(m:Mod){
   if(m.kind && m.kind!=="explicit")return "["+m.kind.slice(0,3).toUpperCase()+"] ";
+  if(m.tiers)return "["+m.tiers.map(t=>"T"+t).join("+")+"] ";
   if(m.tier)return "[T"+m.tier+"] ";
   return "";
 }
+
+/** A mod found on several affixes shows its sources, e.g. "251% increased Physical Damage (173 + 78)". */
+function modLabel(m:Mod){return m.parts?`${m.label} (${m.parts})`:m.label}
 
 async function loadBackendAsset(name:"core.js"|"eng.bin"){
   const pieces:Uint8Array[]=[];
@@ -1124,7 +1128,7 @@ function PriceOverlayModal({
                 <span style={{color:isOn?"#64d5bd":"#5a7282",fontWeight:700,marginRight:5}}>{isOn?"☑":"☐"}</span>
                 {covered && <span style={{color:"#6d8291",marginRight:4}}>[in pseudo]</span>}
                 {modPrefix(m) && <span style={{color:isOn?"#ffd487":"#6d8291",marginRight:4}}>{modPrefix(m)}</span>}
-                <span>{m.label}</span>{m.range_text && <span style={{color:isOn?"#9fd8ff":"#5f7a8c",marginLeft:5}}>({m.range_text.slice(m.range_text.indexOf(" (")+2)}</span>}
+                <span>{modLabel(m)}</span>{m.range_text && <span style={{color:isOn?"#9fd8ff":"#5f7a8c",marginLeft:5}}>({m.range_text.slice(m.range_text.indexOf(" (")+2)}</span>}
               </DialogButton>
               {isOn && m.roll!==null && <>
                 <DialogButton
@@ -1655,7 +1659,7 @@ function Panel(){
               : "ON · Mod present")
           : (m.roll!==null ? (isRangeMod(m) ? `OFF · Roll ${m.lo} to ${m.hi} (ignored)` : `OFF · Roll ${m.roll} (ignored)`) : "OFF · Ignored");
         return <Row key={m.id || i}><ToggleField
-          label={modPrefix(m)+m.label}
+          label={modPrefix(m)+modLabel(m)}
           description={desc}
           checked={checked}
           disabled={!!busy}
