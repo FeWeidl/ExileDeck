@@ -22,7 +22,7 @@ import {isRangeMod,rangeQueryMin,rangeScaleForMin,nudgeScale,rangeText,scaledRan
 import {FaCoins} from "react-icons/fa";
 
 type Mod={id:string,label:string,roll:number|null,min:number|null,kind?:string,tier?:number,affix?:string,lo?:number,hi?:number,variable?:boolean,roll_lo?:number,roll_hi?:number,range_text?:string,tier_min?:number,tier_range?:[number,number]};
-/** Minimum setting: a percentage of the roll, or the lower end of the mod's tier. */
+/** Minimum setting: a percentage of the roll, or the lower end of the mod's tier (at least 80% of the roll). */
 type Percent=number|"tier";
 type Extra={id:string,label:string,roll:number|null,min:number|null,kind:"pseudo"|"property",sources?:string[],default?:boolean,group?:string,current?:number,potential?:number,scales?:boolean,tier_min?:number};
 type Gear={name:string,base:string,rarity:string,category?:string,category_label?:string,ilvl?:number,corrupted?:boolean,mods:Mod[],unmatched?:string[],extras?:Extra[],quality?:number,quality_potential?:boolean,sockets?:number,potential_sockets?:number,unidentified?:boolean,advanced?:boolean,stack?:number,stack_max?:number};
@@ -1323,7 +1323,7 @@ function PriceCheckSettings(){
     <Row><ButtonItem layout="below" onClick={()=>setOpen(!open)}>{open?"Hide":"Edit"} price check settings</ButtonItem></Row>
     {open && <Row><ToggleField
       label="Start at tier minimum"
-      description={tier?"Rare and magic items: search from the lower end of each mod's tier":"Rare and magic items: search from 80% of each roll"}
+      description={tier?"Rare and magic items: search from the lower end of each mod's tier, but never below 80% of the roll":"Rare and magic items: search from 80% of each roll"}
       checked={tier}
       onChange={v=>{setTier(v);localStorage.setItem(tierDefaultKey,String(v))}}/></Row>}
   </>;

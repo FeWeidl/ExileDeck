@@ -1807,6 +1807,20 @@ def add_pseudo_tier_min(extras, mods):
             e['tier_min'] = totals[e['id']]
 
 
+def raise_tier_min(item):
+    """Wide tiers can start below 80% of the roll; never search lower than that."""
+    for m in item['mods']:
+        if 'tier_min' not in m:
+            continue
+        percent_min = range_query_min(m['lo'], m['hi'], 80) if is_range_mod(m) else m['min']
+        if percent_min is not None and percent_min > m['tier_min']:
+            m['tier_min'] = percent_min
+            m.pop('tier_range', None)
+    for e in item.get('extras') or []:
+        if 'tier_min' in e:
+            e['tier_min'] = max(e['tier_min'], e['min'])
+
+
 def _damage_average(text):
     text = re.sub(r'\([^)]*\)', '', text)
     total, found = 0.0, False
@@ -2209,6 +2223,7 @@ def parse(raw):
             add_pseudo_tier_min(extras, item['mods'])
         if extras:
             item['extras'] = extras
+    raise_tier_min(item)  # after the pseudo totals, which add up the plain lower ends
     return item
 
 
@@ -2738,7 +2753,7 @@ def format_mod_bound(mod, minimum):
         return mod['label']
     if mod['label'].count('#') == 0 and len(re.findall(r'\d+(?:\.\d+)?', mod['label'])) >= 2 and ' to ' in mod['label'].lower():
         if is_range_mod(mod):
-            if minimum == mod.get('tier_min'):
+            if mod.get('tier_range') and minimum == mod['tier_min']:
                 a, b = mod['tier_range']
             else:
                 a, b = scaled_range(mod['lo'], mod['hi'], range_scale_for_min(mod['lo'], mod['hi'], minimum))

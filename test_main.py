@@ -1179,6 +1179,28 @@ class TierMinimumTests(_NoLiveItems):
             self.assertEqual(mod['tier_min'], sum(low) // 2)
             self.assertIn(f'min {low[0]} to {low[1]} (avg', main.format_mod_bound(mod, mod['tier_min']))
 
+    def test_wide_tier_never_goes_below_80_percent(self):
+        item = self.parse('{ Prefix Modifier "Vigorous" (Tier: 2) }\n+150(100-150) to maximum Life\n'
+                          '{ Prefix Modifier "Flaring" (Tier: 1) }\nAdds 54(37-55) to 94(63-94) Physical Damage to Attacks\n')
+        phys = next(m for m in item['mods'] if m['id'] == 'phys')
+        self.assertEqual(self.tier_mins(item), {'life': 120, 'phys': main.range_query_min(54, 94, 80)})
+        # The shown range is the scaled roll then, not the tier's lower ends.
+        self.assertIn('min 43 to 75 (avg', main.format_mod_bound(phys, phys['tier_min']))
+        # The 80% fallback would be the same search, so it is not repeated.
+        self.assertEqual([s[3]['percent'] for s in main.plans(item, [], True)], ['tier', 60])
+
+    def test_pseudo_total_never_goes_below_80_percent(self):
+        item = self.parse('{ Suffix Modifier "of Flames" (Tier: 4) }\n+15(11-15)% to Fire Resistance\n'
+                          '{ Suffix Modifier "of Ice" (Tier: 4) }\n+15(11-15)% to Cold Resistance\n')
+        pseudo = next(e for e in item['extras'] if e['id'] == main.PSEUDO_IDS['ele_res'])
+        self.assertEqual(pseudo['tier_min'], 24)  # 80% of 30, above 11 + 11
+
+    def test_reversed_and_negative_ranges(self):
+        for line, minimum in (('+120(129-110) to maximum Life', 110), ('+5(-10-10) to maximum Life', 4)):
+            item = self.parse('{ Prefix Modifier "Vigorous" (Tier: 2) }\n' + line + '\n')
+            bounds = next(main.plans(item, dict(mods=['life'], percent='tier'), False))[1]
+            self.assertEqual(bounds, {'life': minimum})
+
     def test_pseudo_total_sums_lower_ends(self):
         item = self.parse('{ Suffix Modifier "of Flames" (Tier: 4) }\n+24(21-25)% to Fire Resistance\n'
                           '{ Suffix Modifier "of Ice" (Tier: 1) }\n+45(41-45)% to Cold Resistance\n')
