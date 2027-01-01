@@ -40,12 +40,15 @@ Hover an item in Path of Exile 2 and press your **`F9`** grip button:
 - **A on a Listing**: Inspect that listed item's full mods & tiers.
 - **A on a Modifier**: Toggle the modifier ON/OFF.
 - **`−` / `+`**: Adjust a modifier's minimum roll.
-- **Top Chips**: Quick-toggle `Auto`, `All Mods`, `Clear`, `Min %`, `Any Class / Exact Base`, `iLvl`, `Corrupted`, `Online / All`, then hit **Search**.
+- **Default minimum**: on rare and magic items the search starts at the lower end of each modifier's tier, e.g. `45(41-45)%` searches for 41 or higher, and fixed values are searched exactly. In wide tiers it never goes below 80% of the roll, e.g. `150(100-150)` searches for 120 or higher. Pseudo totals add up the lower ends of their sources; item properties use 80%. The `Roll` chip switches to a percentage of the roll instead. If **Auto** finds no priced listing at the tier minimum, it tries 80% next and shows that in the result. To always start at 80%, turn off **… → Decky → ExileDeck → Edit price check settings → Start at tier minimum**.
+- **Top Chips**: Quick-toggle `Auto`, `All Mods`, `Clear`, `Min %`, `Any Class / Exact Base`, `iLvl`, `Corrupted`, `Instant / All Sellers`, then hit **Search**.
+- **Instant buyout only**: price checks ignore in-person listings, which are often price fixers. To include them (and offline sellers when nothing else is found), turn off **… → Decky → ExileDeck → Edit price check settings → Instant buyout only**.
 - **Pseudo & Item Properties**: resistance and attribute mods are combined into pseudo totals (e.g. *total Elemental Resistance*, *total Attributes*); the `Pseudo totals / Individual mods` chip switches back to the single mods. Armour, Evasion, Energy Shield and weapon DPS / pDPS / eDPS are offered as filters. `Quality: 20% potential` prices defences and physical DPS as if the item were 20% quality, and `Sockets: N potential` searches for the sockets the item can still get. Each row can be toggled and its minimum adjusted like a modifier.
 - **B**: Close overlay and return straight to the game.
 - **Uniques**: with advanced item info (hold the advanced-description key while copying), unique mods that can roll are shown with their range, e.g. `56% increased Energy Shield (50–70)`, and fixed rolls are hidden. The default minimum is the Min % of the roll's position inside its range, and **Auto** includes the notable variable rolls. Without advanced info the unique is searched by name as before.
 - **Unidentified uniques**: the uniques that use this base are listed in the overlay; pick one with the controller to price it. If only one unique uses the base, it is picked automatically.
 - **Block, Critical Hit Chance, Attacks per Second, Spirit, Runic Ward** are offered as property filters, in the same rows as Armour and DPS (off by default).
+- **Empty prefix / suffix modifiers**: rare and magic items that can still be modified show their open modifier slots as a filter (off by default), because an open slot can still be crafted. Not shown for Waystones. Needs the advanced item info that the hotkey copies.
 - **Likely price fixed**: a warning appears when most of the lowest listings are priced in unusual currencies. Listings from the same seller at the same price are merged into one row with a `×N` count.
 
 *(Currency items show instant per-unit `poe.ninja` quotes. For a stack, the quote card also shows the value of the stack you hold (`Stack Size: x/y`) and of a full stack. Hotkey can be changed in ExileDeck settings.)*
@@ -56,6 +59,11 @@ Hover an item in Path of Exile 2 and press your **`F9`** grip button:
 - **Otherwise, hovering a Waystone**: copies the Waystone (like `F9`) and reads the tooltip on screen with local OCR. Dangerous mods are highlighted **in place** on the tooltip: **red** = deadly, **orange** = warning. No separate window. If a line can't be located, a compact red/orange list of the dangerous mods is drawn next to the tooltip.
 - Press **`F10`** again to close it; it also hides by itself after about 12 seconds.
 - Choose which mods count as dangerous in **… → Decky → ExileDeck → Edit Waystone danger mods** (all on by default).
+
+### Chat commands
+Bind `/hideout`, `/exit`, `/leave`, `/guild`, `/remaining` or `/reset_xp` to a free key (`F5`–`F11`) in **… → Decky → ExileDeck → Edit chat command hotkeys**, then map a grip button to that key in Steam Input. All commands are off by default.
+- One press opens the chat, types the command and sends it. Each press sends exactly one command, in line with GGG's [macro rules](https://www.pathofexile.com/developer/docs/index#policy).
+- Nothing is sent while the price-check window is open, a check is loading or the game is not focused.
 
 ### Gem Lookup
 Open **… → Decky → ExileDeck → Gem lookup** to check any cut/uncut gem by level, quality, sockets, and corruption.

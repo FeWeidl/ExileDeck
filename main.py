@@ -527,6 +527,13 @@ HOTKEYS = {
 }
 active_hotkey = 'F9'
 active_rune_hotkey = 'F10'
+CHAT_HOTKEYS = {'F5': 0xffc2, **HOTKEYS}
+# GGG's macro rules allow one fixed action per manual key press; a single chat command counts as one.
+# https://www.pathofexile.com/developer/docs/index#policy
+CHAT_COMMANDS = ('/hideout', '/exit', '/leave', '/guild', '/remaining', '/reset_xp')
+CHAT_SETTLE_SECONDS = .08  # after opening the chat and again before sending
+CHAT_ENTER_HOLD = .05  # longer than one frame at 30 fps, so the game cannot miss Enter
+active_chat_hotkeys = {}  # command -> key; empty means all commands are off
 NO_ITEM_COPIED = (
     'No item copied. If your stash or a shop (Ange) is open, the game sends the copy to its search box. '
     'Close it and check the item from your inventory.')
@@ -708,7 +715,7 @@ def capture_frame(display_name=None):
 
 
 class Hotkey:
-    """Observe configured item (F9) and Runeshape (F10) hotkeys on one XWayland display."""
+    """Observe configured item (F9), Runeshape (F10) and chat command hotkeys on one XWayland display."""
     def __init__(self, name):
         import ctypes as c
         self.name = name
@@ -719,7 +726,7 @@ class Hotkey:
         for lib,fn,ret,args in [
             (x,'XOpenDisplay',p,[c.c_char_p]),(x,'XCloseDisplay',i,[p]),
             (x,'XConnectionNumber',i,[p]),
-            (x,'XKeysymToKeycode',c.c_ubyte,[p,u]),(x,'XQueryKeymap',i,[p,p]),
+            (x,'XKeysymToKeycode',c.c_ubyte,[p,u]),(x,'XkbKeycodeToKeysym',u,[p,c.c_ubyte,c.c_uint,c.c_uint]),(x,'XQueryKeymap',i,[p,p]),
             (x,'XGetInputFocus',i,[p,p,p]),(x,'XFetchName',i,[p,u,p]),
             (x,'XFree',i,[p]),(x,'XFlush',i,[p]),
             (x,'XDefaultScreen',i,[p]),(x,'XDisplayWidth',i,[p,i]),(x,'XDisplayHeight',i,[p,i]),
@@ -733,6 +740,7 @@ class Hotkey:
             raise OSError("No X display")
         self.bound_name=''
         self.bound_rune=''
+        self.bound_chat=None
         self.keys=[0,0,0,0]
         self.rune_key=0
         self.down=False
@@ -750,6 +758,11 @@ class Hotkey:
             self.rune_key=self.x.XKeysymToKeycode(self.d,sym) if sym else 0
             self.bound_rune=active_rune_hotkey
             self.rune_down=False
+        if self.bound_chat!=active_chat_hotkeys:
+            self.bound_chat=dict(active_chat_hotkeys)
+            codes={cmd:self.x.XKeysymToKeycode(self.d,CHAT_HOTKEYS[key]) for cmd,key in self.bound_chat.items()}
+            self.chat_keys={cmd:code for cmd,code in codes.items() if code}
+            self.chat_down=set()
 
     def focused(self):
         c=self.c
@@ -774,10 +787,15 @@ class Hotkey:
         rdown=held(self.rune_key)
         redge=rdown and not self.rune_down
         self.rune_down=rdown
+        chat_down={cmd for cmd,code in self.chat_keys.items() if held(code)}
+        chat_edge=chat_down-self.chat_down
+        self.chat_down=chat_down
         if edge and all(self.keys) and not any(map(held,self.keys[1:])):
             return 'item'
         if redge and self.rune_key and self.rune_key!=self.keys[0] and not any(map(held,self.keys[1:])):
             return 'rune'
+        if chat_edge and not any(map(held,self.keys[1:])):
+            return next(cmd for cmd in CHAT_COMMANDS if cmd in chat_edge)
         return None
 
     def sync_edges(self):
@@ -789,6 +807,65 @@ class Hotkey:
             return bool(k and (buf[k//8] & (1<<(k%8))))
         self.down=held(self.keys[0])
         self.rune_down=held(self.rune_key)
+        self.chat_down={cmd for cmd,code in self.chat_keys.items() if held(code)}
+
+    def chat_strokes(self, text):
+        """(keycode, needs Shift) per character in the active layout, or None if one cannot be typed."""
+        strokes=[]
+        for ch in text:
+            code=self.x.XKeysymToKeycode(self.d,ord(ch))
+            level=next((n for n in (0,1) if code and self.x.XkbKeycodeToKeysym(self.d,code,0,n)==ord(ch)),None)
+            if level is None:
+                return None
+            strokes.append((code,level==1))
+        return strokes
+
+    def tap(self, code, shift=0, hold=.01):
+        try:
+            if shift:
+                self.xt.XTestFakeKeyEvent(self.d,shift,1,0)
+            self.xt.XTestFakeKeyEvent(self.d,code,1,0)
+            self.x.XFlush(self.d)
+            time.sleep(hold)
+        finally:
+            self.xt.XTestFakeKeyEvent(self.d,code,0,0)
+            if shift:
+                self.xt.XTestFakeKeyEvent(self.d,shift,0,0)
+            self.x.XFlush(self.d)
+        time.sleep(.01)
+
+    def send_chat(self, command, trigger_key):
+        """Open the chat, type one known command and send it. False if it was not sent."""
+        if command not in CHAT_COMMANDS:
+            return False
+        strokes=self.chat_strokes(command)
+        enter=self.x.XKeysymToKeycode(self.d,0xff0d)
+        shift=self.x.XKeysymToKeycode(self.d,0xffe1)
+        if not strokes or not enter or not shift:
+            return False
+        buf=(self.c.c_ubyte*32)()
+        def held(k):
+            return bool(k and (buf[k//8] & (1<<(k%8))))
+        for _ in range(8):
+            self.x.XQueryKeymap(self.d,buf)
+            if not held(trigger_key):
+                break
+            time.sleep(.015)
+        # A held modifier would garble the command, and a garbled command is a public chat message.
+        if any(map(held,(shift,self.keys[1],self.keys[2]))) or not self.focused():
+            return False
+        self.tap(enter,hold=CHAT_ENTER_HOLD)
+        time.sleep(CHAT_SETTLE_SECONDS)
+        for code,shifted in strokes:
+            if not self.focused():
+                return False
+            self.tap(code,shift if shifted else 0)
+        time.sleep(CHAT_SETTLE_SECONDS)
+        if not self.focused():
+            return False
+        # Never press Enter again as a retry: if the first one worked, it would reopen the chat.
+        self.tap(enter,hold=CHAT_ENTER_HOLD)
+        return True
 
     def pointer_norm(self):
         c = self.c
@@ -921,6 +998,11 @@ def hotkey_action(hit, is_overlay_open, game_focused):
     if game_focused:
         return hit
     return None
+
+
+def chat_allowed(plugin, game_focused):
+    """Chat commands never close our UI; they wait until no modal is open and no check is running."""
+    return bool(game_focused and not getattr(plugin, 'modal_open', False) and not ui_busy(plugin))
 
 
 def hotkey_guarded(action, dismissed_at, now):
@@ -1060,6 +1142,15 @@ async def watch(plugin):
                     game_focused=screen.focused() if hit else False
                 except (OSError,AttributeError):
                     continue
+                if hit in CHAT_COMMANDS:
+                    if chat_allowed(plugin, game_focused):
+                        try:
+                            sent=await asyncio.to_thread(screen.send_chat, hit, screen.chat_keys.get(hit, 0))
+                        except (OSError,AttributeError):
+                            sent=False
+                        if not sent:
+                            _log('warning', f"ExileDeck chat command not sent: {hit}")
+                    break
                 action=hotkey_action(hit, ui_active(plugin), game_focused)
                 action=hotkey_guarded(action, getattr(plugin, 'dismissed_at', None), time.monotonic())
                 if action=='close':
@@ -1519,9 +1610,23 @@ def load_stats():
 
 ADV_RANGE = re.compile(r'\(([-+]?\d+(?:\.\d+)?)-([-+]?\d+(?:\.\d+)?)\)')
 
+ROLL_WITH_RANGE = re.compile(
+    r'(\d+(?:\.\d+)?)(?:\(([-+]?\d+(?:\.\d+)?)[-–]([-+]?\d+(?:\.\d+)?)\))?')
+
+
+def tier_floor(line):
+    """Lower end of the tier range for each number in an advanced mod line; a fixed number is its own lower end."""
+    return [_int_if_whole(min(float(v) for v in m if v)) for m in ROLL_WITH_RANGE.findall(line)]
+
+
+def has_tier_min(item):
+    return any('tier_min' in m for m in item['mods'])
+
 
 def parse_mods(parts, by_kind, item_class=''):
     mods = []
+    # Only advanced descriptions show ranges, so only there a missing range means a fixed value.
+    advanced = any(line.strip().startswith('{') for section in parts[1:] for line in section.splitlines())
     unmatched = []
     seen_ids = set()
     for section in parts[1:]:
@@ -1603,6 +1708,11 @@ def parse_mods(parts, by_kind, item_class=''):
                             mod['hi'] = _int_if_whole(float(range_m.group(2)))
                     if adv_ranges:
                         mod['adv'] = [[_int_if_whole(a), _int_if_whole(b)] for a, b in adv_ranges]
+                    low = tier_floor(line) if advanced and roll is not None else []
+                    if len(low) == hashes and sum(low) > 0:
+                        if is_range_mod(mod):
+                            mod['tier_range'] = low
+                        mod['tier_min'] = low[0] if hashes == 1 else math.floor(sum(low) / 2.0 + 1e-9)
                     if pending_tier is not None:
                         mod['tier'] = pending_tier
                     if pending_affix:
@@ -1649,6 +1759,11 @@ PSEUDO_IDS = {
     'attributes': 'pseudo.pseudo_total_attributes',
     'life': 'pseudo.pseudo_total_life',
     'mana': 'pseudo.pseudo_total_mana',
+}
+EMPTY_AFFIX_IDS = {
+    'prefix': 'pseudo.pseudo_number_of_empty_prefix_mods',
+    'suffix': 'pseudo.pseudo_number_of_empty_suffix_mods',
+    'any': 'pseudo.pseudo_number_of_empty_affix_mods',
 }
 EQUIP_IDS = {
     'ar': 'equipment.ar', 'ev': 'equipment.ev', 'es': 'equipment.es',
@@ -1778,6 +1893,30 @@ def pseudo_mods(mods, allow_single=False):
     return out
 
 
+def add_pseudo_tier_min(extras, mods):
+    """Tier minimum of a pseudo total: the same total built from the lower ends of its sources."""
+    lowered = [dict(m, roll=m['tier_min'], label=re.sub(r'\d+(?:\.\d+)?', str(m['tier_min']), m['label'], count=1))
+               for m in mods if 'tier_min' in m]
+    totals = {e['id']: e['roll'] for e in pseudo_mods(lowered, allow_single=True)}
+    for e in extras:
+        if e['id'] in totals:
+            e['tier_min'] = totals[e['id']]
+
+
+def raise_tier_min(item):
+    """Wide tiers can start below 80% of the roll; never search lower than that."""
+    for m in item['mods']:
+        if 'tier_min' not in m:
+            continue
+        percent_min = range_query_min(m['lo'], m['hi'], 80) if is_range_mod(m) else m['min']
+        if percent_min is not None and percent_min > m['tier_min']:
+            m['tier_min'] = percent_min
+            m.pop('tier_range', None)
+    for e in item.get('extras') or []:
+        if 'tier_min' in e:
+            e['tier_min'] = max(e['tier_min'], e['min'])
+
+
 def _damage_average(text):
     text = re.sub(r'\([^)]*\)', '', text)
     total, found = 0.0, False
@@ -1903,6 +2042,39 @@ def property_filters(item, raw, item_class):
             item['potential_sockets'] = potential
     item['quality_potential'] = bool(q20 and any(p.get('scales') and p['potential'] != p['current'] for p in out))
     return out
+
+
+# One header per affix, also for hybrid, desecrated, fractured, crafted and unrevealed ones.
+_AFFIX_HEADER_RE = re.compile(r'^\s*\{[^"}]*\b(Prefix|Suffix) Modifier\b', re.M)
+_AFFIX_ALLOWED_RE = re.compile(r'^\s*([-+]\d+)(?:\([^)]*\))? (Prefix|Suffix) Modifiers? allowed\b', re.M)
+
+
+def empty_affix_filter(item, raw):
+    """Optional row for the open prefix/suffix slots of a rare or magic item that can still be modified."""
+    used = [m.lower() for m in _AFFIX_HEADER_RE.findall(raw)]
+    if item['rarity'] not in ('Rare', 'Magic') or not item.get('modifiable') or not used:
+        return []
+    if item.get('category') == 'map.waystone':
+        return []  # open slots do not matter for a Waystone's price
+    if item['rarity'] == 'Magic':
+        base = 1
+    else:
+        base = 2 if item.get('category') in ('jewel', 'map.tablet') else 3
+    slots = {'prefix': base, 'suffix': base}
+    for change, side in _AFFIX_ALLOWED_RE.findall(raw):
+        slots[side.lower()] += int(change)
+    free = {side: max(0, top - used.count(side)) for side, top in slots.items()}
+    if free['prefix'] and free['suffix']:
+        key, name, count = 'any', 'Empty Modifiers', free['prefix'] + free['suffix']
+    elif free['prefix']:
+        key, name, count = 'prefix', 'Empty Prefix Modifiers', free['prefix']
+    elif free['suffix']:
+        key, name, count = 'suffix', 'Empty Suffix Modifiers', free['suffix']
+    else:
+        return []
+    # A 'property' although the id is a pseudo stat: it replaces no mods, so it stays with individual mods.
+    return [_extra(f'{name}: {count}', EMPTY_AFFIX_IDS[key], count, 'property', current=count, exact=True, min=count)]
+
 
 def unique_range_min(roll, lo, hi, percent):
     """Default minimum for a variable unique roll: Min % of the roll's position inside its range."""
@@ -2160,6 +2332,11 @@ def parse(raw):
                         item['unmatched'] = unmatched
             except ValueError:
                 pass
+    if rarity not in ('Rare', 'Magic'):
+        # The lower end of a unique's range is its worst possible roll, so it would not filter anything.
+        for m in item['mods']:
+            m.pop('tier_min', None)
+            m.pop('tier_range', None)
     if rarity == 'Unique' and not unidentified_unique:
         item['mods'], advanced = unique_variable_mods(item['mods'])
         if advanced:
@@ -2171,8 +2348,12 @@ def parse(raw):
     if rarity in ('Rare', 'Magic', 'Unique', 'Normal') and item_class:
         item['item_class'] = item_class
         extras = ([] if unidentified_unique else pseudo_mods(item['mods'], allow_single=rarity in ('Rare', 'Magic'))) + property_filters(item, raw, item_class)
+        if has_tier_min(item):
+            add_pseudo_tier_min(extras, item['mods'])
+        extras += empty_affix_filter(item, raw)
         if extras:
             item['extras'] = extras
+    raise_tier_min(item)  # after the pseudo totals, which add up the plain lower ends
     return item
 
 
@@ -2206,9 +2387,9 @@ def _quote_result(ident, value, rates, source):
     return dict(source=source,quotes=[quote_line(k,value*r) for k,r in rates.items() if k!=ident],rows=[f"{value*r:,.5g} {k}" for k,r in rates.items() if k!=ident])
 
 
-def trade_name_quote(name, league):
-    '''Fallback: lowest online trade listings for an item searched by its base type name.'''
-    q = _sanitize_query_type(dict(status={'option':'available'}, type=_norm_name(name), stats=[dict(type='and', filters=[])]))
+def trade_name_quote(name, league, status='securable'):
+    '''Fallback: lowest trade listings for an item searched by its base type name.'''
+    q = _sanitize_query_type(dict(status={'option': status}, type=_norm_name(name), stats=[dict(type='and', filters=[])]))
     if not q.get('type'):
         return None
     search_url = TRADE + 'search/poe2/' + quote(league, safe='')
@@ -2235,7 +2416,7 @@ def trade_name_quote(name, league):
                 total=match_total(result), sample=sum(map(len, groups.values())))
 
 
-def currency(name, league, socketable=False):
+def currency(name, league, socketable=False, status='securable'):
     categories = ('Currency',) + (SOCKETABLE_CATEGORIES if socketable else ())
     saw_rates = False
     for category in categories:
@@ -2251,7 +2432,7 @@ def currency(name, league, socketable=False):
             return _quote_result(*found, "poe.ninja · per unit")
     if socketable:
         try:
-            fallback = trade_name_quote(name, league)
+            fallback = trade_name_quote(name, league, status)
         except (ValueError, KeyError, TypeError):
             fallback = None
         if fallback:
@@ -2296,9 +2477,12 @@ def parse_options(selected):
             mod_ids = list(mods) if isinstance(mods, (list, tuple, set)) else []
             custom_mins = None
         percent = selected.get('percent', 80)
-        if not isinstance(percent, (int, float)) or percent < 0 or percent > 100:
+        if percent != 'tier' and (not isinstance(percent, (int, float)) or percent < 0 or percent > 100):
             percent = 80
-        status = 'any' if selected.get('status') == 'any' else 'available'
+        # Trade site names: securable = Instant Buyout, available = Instant Buyout and In Person.
+        status = selected.get('status')
+        if status not in ('securable', 'available', 'any'):
+            status = 'available' if selected.get('instant_only') is False else 'securable'
         corrupted = selected.get('corrupted', 'any')
         if corrupted not in ('any', 'true', 'false'):
             corrupted = 'any'
@@ -2306,7 +2490,8 @@ def parse_options(selected):
             mod_ids=mod_ids,
             custom_mins=custom_mins,
             unique=selected.get('unique') if isinstance(selected.get('unique'), str) else None,
-            percent=int(percent),
+            percent=percent if percent == 'tier' else int(percent),
+            tier_default=selected.get('tier_default') is not False,
             match_base=selected.get('match_base'),
             use_ilvl=bool(selected.get('use_ilvl', False)),
             corrupted=corrupted,
@@ -2322,10 +2507,11 @@ def parse_options(selected):
         custom_mins=None,
         unique=None,
         percent=80,
+        tier_default=True,
         match_base=None,
         use_ilvl=False,
         corrupted='any',
-        status='available',
+        status='securable',
         props=None,
         pseudo=True,
         potential_quality=True,
@@ -2343,7 +2529,7 @@ def extra_roll(e, opts):
     return e.get('current', e.get('roll'))
 
 
-def extra_bounds(item, opts, auto, percent):
+def extra_bounds(item, opts, auto, percent, use_tier=False):
     """Selected pseudo/property filters -> {id: minimum}."""
     extras = item.get('extras') or []
     by_id = {e['id']: e for e in extras}
@@ -2368,8 +2554,10 @@ def extra_bounds(item, opts, auto, percent):
         roll = extra_roll(e, opts)
         if custom is not None and not auto:
             out[ident] = custom
-        elif e['id'] == EQUIP_IDS['sockets']:
+        elif e['id'] == EQUIP_IDS['sockets'] or e.get('exact'):
             out[ident] = roll
+        elif use_tier and 'tier_min' in e:
+            out[ident] = e['tier_min']
         elif percent == 80 and roll == e.get('roll'):
             out[ident] = e['min']
         else:
@@ -2382,6 +2570,7 @@ def plans(item, selected, auto):
     opts = parse_options(selected)
     is_rare_or_magic = item['rarity'] in ('Rare', 'Magic')
     if auto:
+        status = opts['status']
         if is_rare_or_magic:
             ranked = sorted(item['mods'], key=mod_rank)
             mods = ranked[:2]
@@ -2393,17 +2582,21 @@ def plans(item, selected, auto):
             mods = []
         candidates = []
         if is_rare_or_magic and mods:
-            candidates.append((mods, 80, 'available'))
+            if opts['tier_default'] and has_tier_min(item):
+                candidates.append((mods, 'tier', status))
+            candidates.append((mods, 80, status))
             if len(mods) > 1:
-                candidates.append(([min(mods, key=mod_rank)], 60, 'available'))
+                candidates.append(([min(mods, key=mod_rank)], 60, status))
             else:
-                candidates.append(([], 0, 'available'))
+                candidates.append(([], 0, status))
         else:
-            candidates.append((mods, 80, 'available'))
-            candidates.append((mods, 80, 'any'))
+            candidates.append((mods, 80, status))
+            if status != 'securable':
+                candidates.append((mods, 80, 'any'))
             if item['rarity'] == 'Unique' and mods:
-                candidates.append(([], 0, 'available'))
-                candidates.append(([], 0, 'any'))
+                candidates.append(([], 0, status))
+                if status != 'securable':
+                    candidates.append(([], 0, 'any'))
     else:
         mods = [m for m in item['mods'] if m['id'] in opts['mod_ids']]
         candidates = [(mods, opts['percent'], opts['status'])]
@@ -2411,8 +2604,11 @@ def plans(item, selected, auto):
     seen = set()
     extras_by_id = {e['id']: e for e in item.get('extras') or []}
     for chosen, percent, status in candidates:
+        use_tier = percent == 'tier' and has_tier_min(item)
+        if percent == 'tier':
+            percent = 80  # for everything without a tier, such as item properties
         bounds = {}
-        extra_sel = extra_bounds(item, opts, auto, percent)
+        extra_sel = extra_bounds(item, opts, auto, percent, use_tier)
         if not auto and opts['custom_mins'] is not None:
             for ident in opts['mod_ids']:
                 if ident in extras_by_id and ident not in extra_sel:
@@ -2432,6 +2628,8 @@ def plans(item, selected, auto):
         for m in chosen:
             if not auto and opts['custom_mins'] is not None and m['id'] in opts['custom_mins']:
                 bounds[m['id']] = opts['custom_mins'][m['id']]
+            elif use_tier and 'tier_min' in m:
+                bounds[m['id']] = m['tier_min']
             elif m.get('variable'):
                 bounds[m['id']] = unique_range_min(m.get('roll'), m['roll_lo'], m['roll_hi'], percent)
             elif is_range_mod(m):
@@ -2455,7 +2653,7 @@ def plans(item, selected, auto):
         seen.add(key)
         if is_rare_or_magic:
             if bounds:
-                pct_txt = f" · {percent}%" if percent > 0 else ""
+                pct_txt = " · Tier min" if use_tier else f" · {percent}%" if percent > 0 else ""
                 match = f"{len(bounds)} mod{'s' if len(bounds) > 1 else ''}{pct_txt}"
             else:
                 match = "Base only" if use_base else f"Any {item.get('category_label', item['base'])}"
@@ -2468,7 +2666,8 @@ def plans(item, selected, auto):
                 match = "Same base"
         if status == 'any':
             match = "Offline possible · " + match
-        step_opts = dict(match_base=use_base, use_ilvl=use_ilvl, corrupted=corrupted, status=status, percent=percent,
+        step_opts = dict(match_base=use_base, use_ilvl=use_ilvl, corrupted=corrupted, status=status,
+                         percent='tier' if use_tier else percent,
                          pseudo=opts.get('pseudo', True), potential_quality=opts.get('potential_quality', True),
                          potential_sockets=opts.get('potential_sockets', False))
         yield status, bounds, match, step_opts
@@ -2690,7 +2889,10 @@ def format_mod_bound(mod, minimum):
         return mod['label']
     if mod['label'].count('#') == 0 and len(re.findall(r'\d+(?:\.\d+)?', mod['label'])) >= 2 and ' to ' in mod['label'].lower():
         if is_range_mod(mod):
-            a, b = scaled_range(mod['lo'], mod['hi'], range_scale_for_min(mod['lo'], mod['hi'], minimum))
+            if mod.get('tier_range') and minimum == mod['tier_min']:
+                a, b = mod['tier_range']
+            else:
+                a, b = scaled_range(mod['lo'], mod['hi'], range_scale_for_min(mod['lo'], mod['hi'], minimum))
             return f"{mod['label']} · min {a} to {b} (avg ≥ {minimum})"
         return f"Avg ≥ {minimum} · {mod['label']}"
     text = 'Min ' + re.sub(r'\d+(?:\.\d+)?', str(minimum), mod['label'], count=1)
@@ -2763,7 +2965,7 @@ def price(item, league, selected, auto=False):
                         bounds={}, details=[f'{len(candidates)} uniques use this base'])
         item['identified_as'] = item['name']
     if item['rarity'] == 'Currency':
-        result = currency(item['name'], league, bool(item.get('socketable')))
+        result = currency(item['name'], league, bool(item.get('socketable')), parse_options(selected)['status'])
         add_stack_value(result, item)
         return result
     for attempt, (status, bounds, match, step_opts) in enumerate(plans(item, selected, auto), 1):
@@ -3349,16 +3551,27 @@ class Plugin:
 
     async def set_hotkey(self,key):
         global active_hotkey
-        # The price check and the Waystone / rune check can never share a key.
-        if isinstance(key,str) and key in HOTKEYS and key!=active_rune_hotkey:
+        # The price check, the Waystone / rune check and chat commands can never share a key.
+        if isinstance(key,str) and key in HOTKEYS and key!=active_rune_hotkey and key not in active_chat_hotkeys.values():
             active_hotkey=key
         return active_hotkey
 
     async def set_rune_hotkey(self,key):
         global active_rune_hotkey
-        if isinstance(key,str) and key in HOTKEYS and key!=active_hotkey:
+        if isinstance(key,str) and key in HOTKEYS and key!=active_hotkey and key not in active_chat_hotkeys.values():
             active_rune_hotkey=key
         return active_rune_hotkey
+
+    async def set_chat_hotkeys(self,keys):
+        """Replace all chat command keys; unknown commands and keys already in use are dropped."""
+        global active_chat_hotkeys
+        accepted={}
+        for command in CHAT_COMMANDS:
+            key=keys.get(command) if isinstance(keys,dict) else None
+            if isinstance(key,str) and key in CHAT_HOTKEYS and key not in (active_hotkey,active_rune_hotkey,*accepted.values()):
+                accepted[command]=key
+        active_chat_hotkeys=accepted
+        return dict(accepted)
 
     async def get_hotkeys(self):
         return dict(price=active_hotkey, rune=active_rune_hotkey)

@@ -171,7 +171,7 @@ class AutoTests(_NoLiveItems):
             self.assertTrue(call.args[0].endswith('/Standard'))
             self.assertEqual(q['type'],'Gold Ring')
             self.assertEqual(q['filters']['type_filters']['filters']['rarity']['option'],'rare')
-            self.assertEqual(q['status']['option'],'available')
+            self.assertEqual(q['status']['option'],'securable')
 
     @patch('main.request')
     def test_no_matches(self,req,_):
@@ -185,7 +185,7 @@ class AutoTests(_NoLiveItems):
     @patch('main.request')
     def test_unique_stays_unique(self,req,_,__):
         req.side_effect=[self.empty,self.hit,self.offer]
-        r=main.run('auto','Rarity: Unique\nAstramentis\nStellar Amulet','Standard',[])
+        r=main.run('auto','Rarity: Unique\nAstramentis\nStellar Amulet','Standard',dict(mods=[],instant_only=False))
         self.assertIn('Offline possible',r['match'])
         self.assertEqual(req.call_args_list[1].args[1]['query']['name'],'Astramentis')
         self.assertEqual(req.call_args_list[1].args[1]['query']['status']['option'],'any')
@@ -266,7 +266,7 @@ class GemTests(_NoLiveItems):
     @patch('main.request')
     def test_same_gem_across_fallback(self,req,_):
         req.return_value={'total':0,'result':[]}
-        data=main.run('auto','Rarity: Gem\nSpark\n--------\nLevel: 18\nQuality: 0\nSockets: 4','Standard',[])
+        data=main.run('auto','Rarity: Gem\nSpark\n--------\nLevel: 18\nQuality: 0\nSockets: 4','Standard',dict(mods=[],instant_only=False))
         self.assertEqual((data['total'],data['sample']),('0',0))
         q1,q2=[call.args[1]['query'] for call in req.call_args_list]
         self.assertEqual((q1['status']['option'],q2['status']['option']),('available','any'))
@@ -617,6 +617,79 @@ class FeedbackTests(_NoLiveItems):
         ids = [f['id'] for f in q['stats'][0]['filters']]
         self.assertIn('explicit.stat_3372524247', ids)
         self.assertNotIn('pseudo.pseudo_total_elemental_resistance', ids)
+
+
+class OpenAffixTests(_NoLiveItems):
+    PREFIX = 'pseudo.pseudo_number_of_empty_prefix_mods'
+    SUFFIX = 'pseudo.pseudo_number_of_empty_suffix_mods'
+    ANY = 'pseudo.pseudo_number_of_empty_affix_mods'
+    P = '{ Prefix Modifier "Hale" (Tier: 5) }\n+80(70-84) to maximum Life\n'
+    S = '{ Suffix Modifier "of the Whelpling" (Tier: 8) }\n+25(20-29)% to Fire Resistance\n'
+
+    def raw(self, mods, rarity='Rare', item_class='Rings', implicit='', tail=''):
+        name = 'Doom Circle\nGold Ring' if rarity == 'Rare' else 'Hale Gold Ring'
+        return (f'Item Class: {item_class}\nRarity: {rarity}\n{name}\n--------\nItem Level: 80\n--------\n'
+                f'{implicit}{mods}{tail}')
+
+    def open_rows(self, raw):
+        with patch('main.request', return_value=STATS_FIXTURE):
+            item = main.parse(raw)
+        return {e['id']: e['roll'] for e in item.get('extras', []) if 'number_of_empty' in e['id']}
+
+    def query(self, raw, selected, auto=False):
+        with patch('main.request', return_value=STATS_FIXTURE):
+            item = main.parse(raw)
+        with patch('main.leagues', return_value=['Standard']), \
+             patch('main.request', side_effect=trade_reply()) as req:
+            res = main.price(item, 'Standard', selected, auto=auto)
+        return res, req.call_args_list[0].args[1]['query']['stats'][0]['filters']
+
+    def test_picks_the_filter_for_the_open_side(self):
+        self.assertEqual(self.open_rows(self.raw(self.P * 2 + self.S * 3)), {self.PREFIX: 1})
+        self.assertEqual(self.open_rows(self.raw(self.P * 3 + self.S)), {self.SUFFIX: 2})
+        self.assertEqual(self.open_rows(self.raw(self.P * 2 + self.S)), {self.ANY: 3})
+        self.assertEqual(self.open_rows(self.raw(self.P * 3 + self.S * 3)), {})
+
+    def test_maximum_depends_on_rarity_and_class(self):
+        self.assertEqual(self.open_rows(self.raw(self.P, rarity='Magic')), {self.SUFFIX: 1})
+        self.assertEqual(self.open_rows(self.raw(self.P + self.S, rarity='Magic')), {})
+        for item_class in ('Jewels', 'Tablet'):
+            self.assertEqual(self.open_rows(self.raw(self.P + self.S * 2, item_class=item_class)), {self.PREFIX: 1})
+
+    def test_hybrid_special_and_unrevealed_affixes_use_one_slot_each(self):
+        mods = ('{ Prefix Modifier "Pangolin\'s" (Tier: 3) }\n+52(42-57) to Armour\n28(27-32)% increased Armour\n'
+                '{ Desecrated Prefix Modifier "Healthy" (Tier: 12) }\n+24(20-29) to maximum Life\n'
+                '{ Fractured Suffix Modifier "of the Hunt" (Tier: 1) }\n+2 to Level of all Projectile Skills\n'
+                '{ Crafted Suffix Modifier "of Fury" (Tier: 2) — Damage, Critical }\n28(25-29)% increased Critical Damage Bonus\n'
+                '{ Suffix Modifier "Veiled" }\nDesecrated Suffix\n')
+        self.assertEqual(self.open_rows(self.raw(mods)), {self.PREFIX: 1})
+
+    def test_allowed_modifier_lines_shift_the_maximum(self):
+        implicit = '{ Implicit Modifier }\n+1 Prefix Modifier allowed\n-1 Suffix Modifier allowed\n--------\n'
+        self.assertEqual(self.open_rows(self.raw(self.P * 3 + self.S * 2, implicit=implicit)), {self.PREFIX: 1})
+        implicit = '{ Implicit Modifier }\n-2 Prefix Modifiers allowed\n+2 Suffix Modifiers allowed\n--------\n'
+        self.assertEqual(self.open_rows(self.raw(self.P + self.S * 3, implicit=implicit)), {self.SUFFIX: 2})
+
+    def test_no_row_when_unmodifiable_or_unknown(self):
+        for state in ('Corrupted', 'Mirrored', 'Sanctified'):
+            self.assertEqual(self.open_rows(self.raw(self.P, tail=f'--------\n{state}\n')), {})
+        # A plain copy has no affix headers, so the open slots are unknown.
+        self.assertEqual(self.open_rows(self.raw('+80 to maximum Life\n')), {})
+        self.assertEqual(self.open_rows(self.raw(self.P, rarity='Unique')), {})
+
+    def test_no_row_for_waystones(self):
+        self.assertEqual(self.open_rows(self.raw(self.P + self.S, item_class='Waystones')), {})
+
+    def test_row_is_optional_and_searches_the_full_count(self):
+        raw = self.raw(self.P * 3 + self.S)
+        _, filters = self.query(raw, [], auto=True)
+        self.assertNotIn(self.SUFFIX, [f['id'] for f in filters])
+        # The count does not follow Min %, and it stays available with individual mods.
+        res, filters = self.query(raw, dict(mods=[], props={self.SUFFIX: None}, pseudo=False, percent=50))
+        self.assertEqual(filters, [{'id': self.SUFFIX, 'value': {'min': 2}}])
+        self.assertIn('Empty Suffix Modifiers: 2 · ≥ 2', res['details'])
+        _, filters = self.query(raw, dict(mods=[], props={self.SUFFIX: 1}))
+        self.assertEqual(filters, [{'id': self.SUFFIX, 'value': {'min': 1}}])
 
 
 class IdleMemoryTests(unittest.TestCase):
@@ -1142,6 +1215,172 @@ class WaystoneTests(unittest.TestCase):
         self.assertEqual(main.locate_mods(mods, [])['boxes'], {})
 
 
+TIER_STATS = {'result': [
+    {'id': 'explicit', 'entries': [
+        {'id': 'life', 'text': '# to maximum Life'},
+        {'id': 'ms', 'text': '#% increased Movement Speed'},
+        {'id': 'minion', 'text': '# to Level of all Minion Skills'},
+        {'id': 'fire', 'text': '#% to Fire Resistance'},
+        {'id': 'cold', 'text': '#% to Cold Resistance'},
+        {'id': 'phys', 'text': 'Adds # to # Physical Damage to Attacks'},
+    ]},
+]}
+TIER_HEAD = 'Item Class: Boots\nRarity: Rare\nStorm Stride\nExpert Greaves\n--------\nItem Level: 82\n--------\n'
+
+
+class TierMinimumTests(_NoLiveItems):
+    def parse(self, body, head=TIER_HEAD):
+        with patch('main.request', return_value=TIER_STATS):
+            return main.parse(head + body)
+
+    def tier_mins(self, item):
+        return {m['id']: m.get('tier_min') for m in item['mods']}
+
+    def test_lower_end_of_range_or_exact_value(self):
+        item = self.parse(
+            '{ Prefix Modifier "Vigorous" (Tier: 2) }\n+120(110-129) to maximum Life\n'
+            '{ Prefix Modifier "Fast" (Tier: 1) }\n35% increased Movement Speed\n'
+            '{ Suffix Modifier "of Minions" (Tier: 3) }\n+3 to Level of all Minion Skills\n'
+            '{ Suffix Modifier "of Flames" (Tier: 4) }\n+19(21-25)% to Fire Resistance\n')
+        # A roll below its range must not exclude the item itself.
+        self.assertEqual(self.tier_mins(item), {'life': 110, 'ms': 35, 'minion': 3, 'fire': 19})
+
+    def test_two_value_mod_averages_lower_ends(self):
+        for line, low in (('Adds 10(8-12) to 20(18-24)', [8, 18]), ('Adds 1 to 20(18-24)', [1, 18])):
+            mod = self.parse('{ Prefix Modifier "Flaring" (Tier: 1) }\n' + line + ' Physical Damage to Attacks\n')['mods'][0]
+            self.assertEqual(mod['tier_range'], low)
+            self.assertEqual(mod['tier_min'], sum(low) // 2)
+            self.assertIn(f'min {low[0]} to {low[1]} (avg', main.format_mod_bound(mod, mod['tier_min']))
+
+    def test_wide_tier_never_goes_below_80_percent(self):
+        item = self.parse('{ Prefix Modifier "Vigorous" (Tier: 2) }\n+150(100-150) to maximum Life\n'
+                          '{ Prefix Modifier "Flaring" (Tier: 1) }\nAdds 54(37-55) to 94(63-94) Physical Damage to Attacks\n')
+        phys = next(m for m in item['mods'] if m['id'] == 'phys')
+        self.assertEqual(self.tier_mins(item), {'life': 120, 'phys': main.range_query_min(54, 94, 80)})
+        # The shown range is the scaled roll then, not the tier's lower ends.
+        self.assertIn('min 43 to 75 (avg', main.format_mod_bound(phys, phys['tier_min']))
+        # The 80% fallback would be the same search, so it is not repeated.
+        self.assertEqual([s[3]['percent'] for s in main.plans(item, [], True)], ['tier', 60])
+
+    def test_pseudo_total_never_goes_below_80_percent(self):
+        item = self.parse('{ Suffix Modifier "of Flames" (Tier: 4) }\n+15(11-15)% to Fire Resistance\n'
+                          '{ Suffix Modifier "of Ice" (Tier: 4) }\n+15(11-15)% to Cold Resistance\n')
+        pseudo = next(e for e in item['extras'] if e['id'] == main.PSEUDO_IDS['ele_res'])
+        self.assertEqual(pseudo['tier_min'], 24)  # 80% of 30, above 11 + 11
+
+    def test_reversed_and_negative_ranges(self):
+        for line, minimum in (('+120(129-110) to maximum Life', 110), ('+5(-10-10) to maximum Life', 4)):
+            item = self.parse('{ Prefix Modifier "Vigorous" (Tier: 2) }\n' + line + '\n')
+            bounds = next(main.plans(item, dict(mods=['life'], percent='tier'), False))[1]
+            self.assertEqual(bounds, {'life': minimum})
+
+    def test_pseudo_total_sums_lower_ends(self):
+        item = self.parse('{ Suffix Modifier "of Flames" (Tier: 4) }\n+24(21-25)% to Fire Resistance\n'
+                          '{ Suffix Modifier "of Ice" (Tier: 1) }\n+45(41-45)% to Cold Resistance\n')
+        pseudo = next(e for e in item['extras'] if e['id'] == main.PSEUDO_IDS['ele_res'])
+        self.assertEqual((pseudo['roll'], pseudo['tier_min']), (69, 62))
+        bounds = next(main.plans(item, [], True))[1]
+        self.assertEqual(bounds[pseudo['id']], 62)
+
+    def test_auto_starts_at_tier_then_falls_back_to_percent(self):
+        item = self.parse('{ Prefix Modifier "Vigorous" (Tier: 2) }\n+120(110-129) to maximum Life\n'
+                          '{ Prefix Modifier "Fast" (Tier: 1) }\n35% increased Movement Speed\n')
+        steps = list(main.plans(item, [], True))
+        self.assertEqual([s[1] for s in steps], [{'ms': 35, 'life': 110}, {'ms': 28, 'life': 96}, {'ms': 21}])
+        self.assertEqual([s[2] for s in steps], ['2 mods · Tier min', '2 mods · 80%', '1 mod · 60%'])
+        self.assertEqual([s[3]['percent'] for s in steps], ['tier', 80, 60])
+
+    def test_auto_tier_start_can_be_switched_off(self):
+        item = self.parse('{ Prefix Modifier "Vigorous" (Tier: 2) }\n+120(110-129) to maximum Life\n')
+        steps = list(main.plans(item, dict(mods=[], tier_default=False), True))
+        self.assertEqual(steps[0][1], {'life': 96})
+        self.assertEqual([s[3]['percent'] for s in steps], [80, 0])
+        # The setting only changes where Auto starts; the tier stays available as a manual choice.
+        manual = dict(mods=['life'], percent='tier', tier_default=False)
+        self.assertEqual(next(main.plans(item, manual, False))[1], {'life': 110})
+        self.assertEqual(next(main.plans(item, dict(mods=[], tier_default=True), True))[1], {'life': 110})
+
+    def test_side_panel_saves_tier_default(self):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'src', 'index.tsx'), encoding='utf-8') as f:
+            src = f.read()
+        self.assertIn('label="Start at tier minimum"', src)
+        self.assertIn('localStorage.setItem(tierDefaultKey,String(v))', src)
+        self.assertEqual(src.count('query("auto"'), src.count('tier_default:tierDefault()'))
+
+    def test_manual_tier_option(self):
+        item = self.parse('{ Prefix Modifier "Vigorous" (Tier: 2) }\n+120(110-129) to maximum Life\n')
+        for percent, minimum in (('tier', 110), (90, 108), ('bogus', 96)):
+            bounds = next(main.plans(item, dict(mods=['life'], percent=percent), False))[1]
+            self.assertEqual(bounds, {'life': minimum})
+
+    def test_without_advanced_text_keeps_percent(self):
+        item = self.parse('+120 to maximum Life\n')
+        self.assertEqual(self.tier_mins(item), {'life': None})
+        self.assertEqual(next(main.plans(item, [], True))[1], {'life': 96})
+        self.assertEqual(next(main.plans(item, dict(mods=['life'], percent='tier'), False))[1], {'life': 96})
+
+    def test_properties_keep_percent(self):
+        item = self.parse('{ Prefix Modifier "Vigorous" (Tier: 2) }\n+120(110-129) to maximum Life\n',
+                          TIER_HEAD.replace('Item Level', 'Armour: 200\nItem Level'))
+        opts = dict(mods=['life'], percent='tier', potential_quality=False)
+        self.assertEqual(next(main.plans(item, opts, False))[1], {'life': 110, 'equipment.ar': 160})
+
+    def test_uniques_have_no_tier_minimum(self):
+        with patch('main.request', return_value=STATS):
+            item = main.parse(UNIQUE)
+        self.assertFalse(any('tier_min' in m for m in item['mods']))
+        self.assertEqual(next(main.plans(item, [], True))[3]['percent'], 80)
+
+
+class InstantBuyoutTests(_NoLiveItems):
+    RARE = dict(name='Grim Knot', base='Gold Ring', rarity='Rare',
+                mods=[dict(label='+90 to maximum Life', id='life', roll=90, min=72)])
+    UNIQUE = dict(name='Astramentis', base='Stellar Amulet', rarity='Unique', mods=[])
+    BOTH = dict(mods=[], instant_only=False)
+
+    def statuses(self, item, selected, auto=True):
+        return [s[0] for s in main.plans(item, selected, auto)]
+
+    def test_auto_only_searches_instant_buyout_by_default(self):
+        self.assertEqual(self.statuses(self.RARE, []), ['securable', 'securable'])
+        # No silent fallback to in-person or offline sellers.
+        self.assertEqual(self.statuses(self.UNIQUE, []), ['securable'])
+
+    def test_setting_off_restores_in_person_and_offline_fallback(self):
+        self.assertEqual(self.statuses(self.RARE, self.BOTH), ['available', 'available'])
+        self.assertEqual(self.statuses(self.UNIQUE, self.BOTH), ['available', 'any'])
+
+    def test_manual_status(self):
+        for sent, used in (('securable', 'securable'), ('available', 'available'), ('any', 'any'), ('bogus', 'securable')):
+            self.assertEqual(self.statuses(self.RARE, dict(mods=['life'], status=sent), False), [used])
+        self.assertEqual(self.statuses(self.RARE, ['life'], False), ['securable'])
+
+    @patch('main.leagues', return_value=['Standard'])
+    @patch('main._ninja_overview', side_effect=ValueError('down'))
+    @patch('main.request', return_value={'result': []})
+    def test_rune_trade_fallback_follows_setting(self, req, *_):
+        item = dict(name='Iron Rune', base='Iron Rune', rarity='Currency', mods=[], socketable=True)
+        for selected, used in (([], 'securable'), (self.BOTH, 'available')):
+            with self.assertRaises(ValueError):
+                main.price(item, 'Standard', selected, auto=True)
+            self.assertEqual(req.call_args.args[1]['query']['status'], {'option': used})
+
+    def test_side_panel_saves_setting(self):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'src', 'index.tsx'), encoding='utf-8') as f:
+            src = f.read()
+        self.assertIn('label="Instant buyout only"', src)
+        self.assertIn('localStorage.setItem(instantOnlyKey,String(v))', src)
+        self.assertEqual(src.count('query("auto"'), src.count('instant_only:instantOnly()'))
+
+    def test_setting_is_independent_of_tier_default(self):
+        item = dict(self.RARE, mods=[dict(self.RARE['mods'][0], tier_min=85)])
+        for tier in (True, False):
+            for instant in (True, False):
+                steps = list(main.plans(item, dict(mods=[], tier_default=tier, instant_only=instant), True))
+                self.assertEqual(steps[0][1], {'life': 85 if tier else 72})
+                self.assertEqual({s[0] for s in steps}, {'securable' if instant else 'available'})
+
+
 class ImplicitHeaderTests(unittest.TestCase):
     RING = '''Item Class: Rings
 Rarity: Rare
@@ -1641,3 +1880,158 @@ class ConfigurableRuneHotkeyTests(unittest.TestCase):
         self.assertIn('void setRuneHotkeyBackend(rk)', src)
         self.assertIn('if(rk===hotkey)', src)
         self.assertIn('if(hk===runeHotkey)', src)
+
+
+class ChatCommandTests(unittest.TestCase):
+    # US layout: '/' is unshifted, '_' is Shift + '-'.
+    CODES = {0xff0d: 36, 0xffe1: 50, 0xffe3: 37, 0xffe9: 64, 0xffc2: 71, 0xffc4: 73, 0xffc6: 75, 0xffc7: 76, ord('_'): 20, ord('/'): 61}
+
+    def setUp(self):
+        self.saved = (main.active_hotkey, main.active_rune_hotkey, main.active_chat_hotkeys)
+        main.active_hotkey, main.active_rune_hotkey, main.active_chat_hotkeys = 'F9', 'F10', {}
+
+    def tearDown(self):
+        main.active_hotkey, main.active_rune_hotkey, main.active_chat_hotkeys = self.saved
+
+    def screen(self, held=(), focus=True):
+        """A Hotkey on a fake X display: records injected keys and reports the held ones."""
+        import ctypes
+        codes = {**self.CODES, **{ord(ch): 100 + i for i, ch in enumerate('abcdefghijklmnopqrstuvwxyz')}}
+        screen = object.__new__(main.Hotkey)
+        screen.c, screen.d = ctypes, 1
+        screen.sent, screen.held = [], set(held)
+
+        def keymap(d, buf):
+            for i in range(32):
+                buf[i] = 0
+            for k in screen.held:
+                buf[k // 8] |= 1 << (k % 8)
+
+        def level_sym(d, code, group, level):
+            if code == 20:
+                return ord('_') if level else ord('-')
+            return 0 if level else next((s for s, k in codes.items() if k == code), 0)
+
+        screen.x = types.SimpleNamespace(
+            XKeysymToKeycode=lambda d, sym: codes.get(sym, 0), XkbKeycodeToKeysym=level_sym,
+            XQueryKeymap=keymap, XFlush=lambda d: None)
+        screen.xt = types.SimpleNamespace(XTestFakeKeyEvent=lambda d, k, down, t: screen.sent.append((k, down)))
+        screen.focused = focus if callable(focus) else lambda: focus
+        screen.bound_name = screen.bound_rune = ''
+        screen.bound_chat = None
+        screen.keys, screen.rune_key = [0, 0, 0, 0], 0
+        screen.down = screen.rune_down = False
+        screen.sync_key()
+        return screen
+
+    def send(self, screen, command):
+        with patch('main.time.sleep'):
+            return screen.send_chat(command, 73)
+
+    def test_all_commands_are_off_by_default(self):
+        self.assertEqual(asyncio.run(main.Plugin().set_chat_hotkeys({})), {})
+        self.assertIsNone(self.screen(held=[73]).poll())
+
+    def test_set_chat_hotkeys_keeps_only_known_commands_and_free_keys(self):
+        p = main.Plugin()
+        got = asyncio.run(p.set_chat_hotkeys({
+            '/hideout': 'F7', '/exit': 'F7', '/leave': 'F9', '/guild': 'F10', '/remaining': 'F4', 'hello': 'F8'}))
+        self.assertEqual(got, {'/hideout': 'F7'})
+        for bad in (None, [], 'F7', {'/hideout': None}, {'/hideout': ['F7']}):
+            self.assertEqual(asyncio.run(p.set_chat_hotkeys(bad)), {})
+
+    def test_f5_is_available_for_chat_commands(self):
+        self.assertEqual(asyncio.run(main.Plugin().set_chat_hotkeys({'/hideout': 'F5'})), {'/hideout': 'F5'})
+        screen = self.screen()
+        screen.held = {71}
+        self.assertEqual(screen.poll(), '/hideout')
+
+    def test_other_hotkeys_cannot_take_a_chat_key(self):
+        p = main.Plugin()
+        asyncio.run(p.set_chat_hotkeys({'/hideout': 'F7'}))
+        self.assertEqual(asyncio.run(p.set_hotkey('F7')), 'F9')
+        self.assertEqual(asyncio.run(p.set_rune_hotkey('F7')), 'F10')
+
+    def test_one_press_reports_one_command(self):
+        main.active_chat_hotkeys = {'/hideout': 'F7'}
+        screen = self.screen()
+        self.assertIsNone(screen.poll())
+        screen.held = {73}
+        self.assertEqual(screen.poll(), '/hideout')
+        self.assertIsNone(screen.poll())
+        screen.held = set()
+        self.assertIsNone(screen.poll())
+        screen.held = {73}
+        screen.sync_edges()
+        self.assertIsNone(screen.poll())
+
+    def test_types_enter_command_enter(self):
+        screen = self.screen()
+        self.assertTrue(self.send(screen, '/exit'))
+        keys = [36, 61, 104, 123, 108, 119, 36]
+        self.assertEqual(screen.sent, [(k, down) for k in keys for down in (1, 0)])
+
+    def test_enter_is_held_across_a_frame_and_waits_for_the_text(self):
+        screen = self.screen()
+        with patch('main.time.sleep', side_effect=lambda s: screen.sent.append(('sleep', s))):
+            self.assertTrue(screen.send_chat('/exit', 73))
+        frame = 1 / 30
+        for at in [i for i, event in enumerate(screen.sent) if event == (36, 1)]:
+            self.assertEqual(screen.sent[at + 1][0], 'sleep')
+            self.assertGreater(screen.sent[at + 1][1], frame)
+        last = max(i for i, event in enumerate(screen.sent) if event == (36, 1))
+        pause = 0
+        while screen.sent[last - 1][0] == 'sleep':
+            last -= 1
+            pause += screen.sent[last][1]
+        self.assertGreater(pause, 2 * frame)
+        self.assertEqual(screen.sent.count((36, 1)), 2)
+
+    def test_shift_is_held_only_for_characters_that_need_it(self):
+        screen = self.screen()
+        self.assertTrue(self.send(screen, '/reset_xp'))
+        at = screen.sent.index((50, 1))
+        self.assertEqual(screen.sent[at:at + 4], [(50, 1), (20, 1), (20, 0), (50, 0)])
+        self.assertEqual(screen.sent.count((50, 1)), 1)
+
+    def test_sends_nothing_when_text_could_be_garbled_or_misdirected(self):
+        for held in (50, 37, 64):
+            screen = self.screen(held=[held])
+            self.assertFalse(self.send(screen, '/hideout'))
+            self.assertEqual(screen.sent, [])
+        unfocused = self.screen(focus=False)
+        self.assertFalse(self.send(unfocused, '/hideout'))
+        self.assertEqual(unfocused.sent, [])
+        screen = self.screen()
+        self.assertFalse(self.send(screen, 'hello'))
+        screen.x.XKeysymToKeycode = lambda d, sym: 0 if sym == ord('/') else 36
+        self.assertFalse(self.send(screen, '/hideout'))
+        self.assertEqual(screen.sent, [])
+
+    def test_stops_typing_when_focus_is_lost(self):
+        left = [True, True, True]
+        screen = self.screen(focus=lambda: bool(left and left.pop()))
+        self.assertFalse(self.send(screen, '/hideout'))
+        self.assertEqual(screen.sent.count((36, 1)), 1)
+        self.assertEqual(len(screen.sent) % 2, 0)
+
+    def test_blocked_by_open_modal_or_running_check_but_not_by_a_panel(self):
+        p = main.Plugin()
+        self.assertTrue(main.chat_allowed(p, True))
+        self.assertFalse(main.chat_allowed(p, False))
+        p.panel = object()
+        self.assertTrue(main.chat_allowed(p, True))
+        p.modal_open = True
+        self.assertFalse(main.chat_allowed(p, True))
+        p.modal_open = False
+        p.begin_busy()
+        self.assertFalse(main.chat_allowed(p, True))
+
+    def test_side_panel_lists_the_same_commands(self):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'src', 'index.tsx'), encoding='utf-8') as f:
+            src = f.read()
+        for command in main.CHAT_COMMANDS:
+            self.assertIn(f'["{command}",', src)
+        for key in main.CHAT_HOTKEYS:
+            self.assertRegex(src, rf'CHAT_HOTKEY_OPTIONS=.*"{key}"')
+        self.assertIn('void setChatHotkeysBackend(', src)
