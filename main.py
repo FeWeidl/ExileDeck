@@ -2506,7 +2506,7 @@ def _format_trade_mod(m):
     return (tier + text) if text else ''
 
 
-def summarize_listed_item(it):
+def summarize_listed_item(it, item_class=''):
     if not isinstance(it, dict):
         return {}
     name = (it.get('name') or '').strip()
@@ -2534,8 +2534,9 @@ def summarize_listed_item(it):
         out['ilvl'] = it['ilvl']
     if it.get('corrupted'):
         out['corrupted'] = True
-    if it.get('sockets'):
-        out['sockets'] = len(it['sockets'])
+    sockets = len(it.get('sockets') or [])
+    if item_class in MAX_SOCKETS and sockets > max_sockets(item_class, name, base):
+        out['sockets'] = sockets
     if props:
         out['props'] = props
     implicits = [s for s in (_format_trade_mod(m) for m in (it.get('implicitMods') or [])) if s][:3]
@@ -2683,7 +2684,7 @@ def trade_rows(item, league, status, bounds, opts=None):
                 amount=f"{p['amount']:,.5g}",
                 age=relative_time(entry['listing'].get('indexed', '')),
             )
-            row.update(summarize_listed_item(entry.get('item')))
+            row.update(summarize_listed_item(entry.get('item'), item.get('item_class', '')))
             same = None
             if seller:
                 same = next((l for l in listings if l.get('_seller') == seller and l.get('_price') == (p['currency'], p['amount'])), None)

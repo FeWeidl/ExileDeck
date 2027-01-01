@@ -686,13 +686,25 @@ class ExceptionalItemTests(_NoLiveItems):
         self.assertEqual(corrupted['sockets'], {'min': 2})
         self.assertIsNone(corrupted['corrupted'])
 
-    def test_listing_shows_its_socket_count(self):
-        # Shape of a fetched listing; filled sockets name their augment type.
-        item = {'baseType': 'Arcane Raiment', 'sockets': [
-            {'group': 0, 'type': 'rune'}, {'group': 1, 'type': 'rune', 'item': 'rune'}, {'group': 2, 'type': 'rune'}]}
-        self.assertEqual(main.summarize_listed_item(item)['sockets'], 3)
-        for sockets in ([], None):
-            self.assertNotIn('sockets', main.summarize_listed_item({'baseType': 'Gold Ring', 'sockets': sockets}))
+    def test_listing_shows_its_socket_count_only_above_the_normal_maximum(self):
+        def shown(count, item_class='Body Armours', name=''):
+            listed = {'name': name, 'baseType': 'Arcane Raiment',
+                      'sockets': [{'group': i, 'type': 'rune'} for i in range(count)]}
+            return main.summarize_listed_item(listed, item_class).get('sockets')
+        self.assertEqual(shown(3), 3)
+        self.assertEqual(shown(2, 'Boots'), 2)
+        self.assertEqual(shown(5, name='Morior Invictus'), 5)
+        for normal in (shown(2), shown(0), shown(1, 'Boots'), shown(4, name='Morior Invictus'), shown(1, 'Rings')):
+            self.assertIsNone(normal)
+        self.assertNotIn('sockets', main.summarize_listed_item({'baseType': 'Gold Ring', 'sockets': None}, 'Rings'))
+
+    def test_search_passes_the_item_class_to_its_listings(self):
+        item = dict(name='Arcane Raiment', base='Arcane Raiment', rarity='Normal', mods=[],
+                    category='armour.chest', item_class='Body Armours')
+        reply = trade_reply()
+        reply[1]['result'][0]['item'] = {'baseType': 'Arcane Raiment', 'sockets': [{'type': 'rune'}] * 3}
+        with patch('main.request', side_effect=reply):
+            self.assertEqual(main.trade_rows(item, 'Standard', 'available', {})['listings'][0]['sockets'], 3)
 
     def test_unique_socket_counts_and_jewellery_are_not_exceptional(self):
         cases = (
