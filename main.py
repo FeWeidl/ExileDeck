@@ -2688,9 +2688,8 @@ def plans(item, selected, auto):
             mods = []
         candidates = []
         if is_rare_or_magic and mods:
-            if opts['tier_default'] and has_tier_min(item):
-                candidates.append((mods, 'tier', status))
-            candidates.append((mods, 80, status))
+            start = 'tier' if opts['tier_default'] and has_tier_min(item) else 80
+            candidates.append((mods, start, status))
             if len(mods) > 1:
                 candidates.append(([min(mods, key=mod_rank)], 60, status))
             else:
