@@ -1779,6 +1779,10 @@ def parse_mods(parts, by_kind, item_class=''):
                         min=calc_min(roll, 80),
                         kind=matched_kind,
                     )
+                    own = by_kind.get('fractured', {})
+                    fractured_id = kind == 'fractured' and (prefer_local and own.get(local_pat) or own.get(pattern))
+                    if fractured_id and fractured_id != stat_id:
+                        mod['fractured_id'] = fractured_id  # lets the overlay search fractured rolls only
                     if hashes == 2 and len(nums) >= 2:
                         range_m = re.search(r'(\d+(?:\.\d+)?)\s+to\s+(\d+(?:\.\d+)?)', clean, re.I)
                         if range_m:
@@ -1816,6 +1820,12 @@ def roll_spans(mod):
     return adv or [[mod['roll'], mod['roll']]]
 
 
+def fractured_min(mod, minimum):
+    """Minimum for the fractured part of a summed modifier."""
+    share = mod.get('fractured_share')
+    return minimum if minimum is None or not share else max(1, math.floor(minimum * share + 1e-9))
+
+
 def merge_repeated_mods(mods):
     """Add up lines with the same stat id, e.g. a hybrid affix next to the plain one.
     Trade knows one value per stat, the sum, so the item gets one row and one filter."""
@@ -1831,6 +1841,14 @@ def merge_repeated_mods(mods):
         # Other lines with two numbers, e.g. "5 Rage every 3 seconds", have no meaningful sum.
         if not ranged and len(re.findall(r'\d+(?:\.\d+)?', mod['label'])) != 1:
             continue
+        fractured = [m for m in group if m.get('fractured_id')]
+        if fractured and len(fractured) < len(group):
+            # Trade's fractured id sees only the fractured part of the sum.
+            fractured_id = fractured[0]['fractured_id']
+            mod.pop('fractured_id', None)
+            if not ranged:
+                mod['fractured_id'] = fractured_id
+                mod['fractured_share'] = sum(m['roll'] for m in fractured) / sum(m['roll'] for m in group)
         if any(m.get('adv') for m in group):
             mod['adv'] = [[_num(sum(min(s) for s in spans)), _num(sum(max(s) for s in spans))]
                           for spans in zip(*map(roll_spans, group))]
@@ -2673,6 +2691,7 @@ def parse_options(selected):
             pseudo=selected.get('pseudo') is not False,
             potential_quality=selected.get('potential_quality') is not False,
             potential_sockets=bool(selected.get('potential_sockets', False)),
+            fractured=selected.get('fractured') if isinstance(selected.get('fractured'), list) else [],
         )
     mod_ids = list(selected) if isinstance(selected, (list, tuple, set)) else []
     return dict(
@@ -2690,6 +2709,7 @@ def parse_options(selected):
         pseudo=True,
         potential_quality=True,
         potential_sockets=False,
+        fractured=[],
     )
 
 
@@ -2852,7 +2872,9 @@ def plans(item, selected, auto):
         step_opts = dict(match_base=use_base, use_ilvl=use_ilvl, corrupted=corrupted, status=status,
                          percent='tier' if use_tier else percent,
                          pseudo=opts.get('pseudo', True), potential_quality=opts.get('potential_quality', True),
-                         potential_sockets=opts.get('potential_sockets', False))
+                         potential_sockets=opts.get('potential_sockets', False),
+                         fractured=[m['id'] for m in chosen if not auto and m.get('fractured_id')
+                                    and m['id'] in opts['fractured']])
         yield status, bounds, match, step_opts
 
 
@@ -2979,6 +3001,7 @@ def trade_rows(item, league, status, bounds, opts=None):
     filters = []
     equipment = {}
     negated = {m['id'] for m in item['mods'] if m.get('negated')}
+    fractured = {m['id']: m for m in item.get('mods') or [] if m['id'] in opts.get('fractured', ())}
     for stat, minimum in bounds.items():
         if stat == QUALITY_ID:
             continue
@@ -2987,6 +3010,9 @@ def trade_rows(item, league, status, bounds, opts=None):
                 equipment[stat.split('.', 1)[1]] = {'min': minimum}
             continue
         f = dict(id=stat)
+        if stat in fractured:
+            f['id'] = fractured[stat]['fractured_id']
+            minimum = fractured_min(fractured[stat], minimum)
         if minimum is not None:
             f['value'] = {'max': -minimum} if stat in negated else {'min': minimum}
         filters.append(f)
@@ -3170,7 +3196,10 @@ def price(item, league, selected, auto=False):
             details = item.get('details', [])[:]
             for m in item['mods']:
                 if m['id'] in bounds:
-                    details.append(format_mod_bound(m, bounds[m['id']]))
+                    if m['id'] in step_opts['fractured']:
+                        details.append(format_mod_bound(m, fractured_min(m, bounds[m['id']])) + ' · fractured only')
+                    else:
+                        details.append(format_mod_bound(m, bounds[m['id']]))
             for e in item.get('extras') or []:
                 if e['id'] in bounds:
                     details.append(format_extra_bound(e, bounds[e['id']], step_opts))
